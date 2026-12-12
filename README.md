@@ -73,6 +73,7 @@ Edit `.env` and fill in:
 - `SIGNAL_KEYWORD` — leave as `XAUUSD` unless the channel writes it differently
 - Leave `MT5_LOGIN`/`MT5_PASSWORD`/`MT5_SERVER` blank (you're already logged in manually)
 - Adjust `RISK_PERCENT`, `MIN_RISK_REWARD`, `NUM_TARGETS_TO_USE` to taste
+  (see the note on `RISK_PERCENT` below if you're testing with a small balance)
 
 ### 6. Run
 ```bash
@@ -95,6 +96,15 @@ new message posted in the channel.
   your risk amount is too small to reach even the minimum lot
   (`volume_min`), that parcel — or the whole signal — is correctly
   skipped rather than over-risking.
+- **Small balances on a Standard-lot symbol (like gold) often can't size
+  at all at normal risk percentages.** Standard gold contracts risk about
+  $1 per $1 of price movement per 0.01 lot, so a typical ~$10-20 stop needs
+  $10-20 of risk just to place the smallest possible trade. On a $150
+  balance that means 1% risk ($1.50) will reject almost every signal - not
+  a bug, just real position-sizing math. `RISK_PERCENT` is set deliberately
+  high in `.env.example` for exactly this reason while testing on a small
+  demo balance; bring it back down once you're on a realistically-funded
+  account or a cent account (smaller effective contract size per lot).
 - **The channel's "profit targets" are a list, not one number.** Only the
   nearest `NUM_TARGETS_TO_USE` of them are used, split evenly as partial
   take-profits, all sharing one stop loss. R:R gating uses their average

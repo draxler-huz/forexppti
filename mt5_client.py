@@ -182,3 +182,85 @@ class Mt5Client:
             _mt5_executor,
             lambda: self.place_market_order(symbol, direction, volume, stop_loss, take_profit),
         )
+
+    def _move_positions_to_breakeven(
+        self,
+        symbol: str,
+        direction: str,
+        trigger_price: float,
+        breakeven_price: float,
+    ) -> bool:
+        tick = mt5.symbol_info_tick(symbol)
+        if tick is None:
+            return False
+
+        triggered = (
+            tick.ask >= trigger_price
+            if direction == "buy"
+            else tick.bid <= trigger_price
+        )
+        if not triggered:
+            return False
+
+        positions = mt5.positions_get(symbol=symbol)
+        if not positions:
+            return True
+
+        moved = False
+        for position in positions:
+            if position.magic != config.MAGIC_NUMBER:
+                continue
+
+            if direction == "buy" and position.sl > 0 and position.sl >= breakeven_price:
+                continue
+            if direction == "sell" and position.sl > 0 and position.sl <= breakeven_price:
+                continue
+
+            request = {
+                "action": mt5.TRADE_ACTION_SLTP,
+                "symbol": symbol,
+                "position": position.ticket,
+                "sl": breakeven_price,
+                "tp": position.tp,
+            }
+            result = mt5.order_send(request)
+            if result is not None and result.retcode == mt5.TRADE_RETCODE_DONE:
+                log.info(
+                    "Moved position %s to breakeven at %.3f after TP1 trigger %.3f",
+                    position.ticket,
+                    breakeven_price,
+                    trigger_price,
+                )
+                moved = True
+            else:
+                code, desc = mt5.last_error()
+                log.error(
+                    "Failed to move position %s to breakeven: result=%s error=%s:%s",
+                    position.ticket,
+                    result,
+                    code,
+                    desc,
+                )
+        return True
+
+    async def manage_breakeven_async(
+        self,
+        symbol: str,
+        direction: str,
+        trigger_price: float,
+        breakeven_price: float,
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        for _ in range(24 * 60 * 60):
+            handled = await loop.run_in_executor(
+                _mt5_executor,
+                lambda: self._move_positions_to_breakeven(
+                    symbol,
+                    direction,
+                    trigger_price,
+                    breakeven_price,
+                ),
+            )
+            if handled:
+                return
+            await asyncio.sleep(1)

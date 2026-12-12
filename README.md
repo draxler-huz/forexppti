@@ -18,15 +18,15 @@ Telegram channel  -->  signal_parser.py  -->  risk_manager.py  -->  mt5_client.p
    bot) and watches the channel for new messages. A bot token can't read a
    channel you don't administer, so this uses Telethon with your personal
    API credentials instead — it only ever reads, never posts.
-2. `signal_parser.py` extracts instrument, direction (buy/sell), entry zone,
-   all profit targets, and stop loss from the message text. Built and
-   tested against your sample message format (emoji headers, "ENTRY ZONE
-   a – b", "TARGET 01" ... "TARGET 05", "STOP LOSS").
-3. `risk_manager.py` computes risk:reward against the average reward across
-   the nearest `NUM_TARGETS_TO_USE` targets, and — if that clears
-   `MIN_RISK_REWARD` — sizes a position in **lots** (not raw units) using
-   the symbol's real contract size and volume step, pulled live from MT5,
-   then splits it evenly across those targets as partial take-profits.
+2. `signal_parser.py` extracts instrument, direction (buy/sell), entry,
+   Unicode or ASCII TP labels, and stop loss from the channel message.
+   TP-hit and completed-result updates are rejected explicitly.
+3. `risk_manager.py` considers the nearest `NUM_TARGETS_TO_USE` targets,
+   drops targets that individually fail `MIN_RISK_REWARD`, and — if at least
+   one target remains — sizes a position in **lots** using the symbol's real
+   contract size and volume step, then splits it evenly across passing targets.
+   Live mode can then move open bot positions to entry once TP1 is reached,
+   controlled by `BREAKEVEN_AT_TP1`.
 4. `mt5_client.py` places one market order per parcel directly through the
    **MetaTrader5** Python package, talking to your already-open terminal.
    MT5 calls run on a dedicated background thread (not the main event loop),

@@ -6,7 +6,7 @@ risk settings.
 """
 import math
 from dataclasses import dataclass, field
-from typing import List
+from typing import List, Optional
 
 from signal_parser import Signal
 
@@ -39,6 +39,8 @@ class TradePlan:
     total_volume: float
     risk_amount: float
     parcels: List[Parcel] = field(default_factory=list)
+    breakeven_trigger: Optional[float] = None
+    breakeven_price: Optional[float] = None
 
 
 def _round_down_to_step(value: float, step: float) -> float:
@@ -71,38 +73,46 @@ def evaluate_signal(
     Returns a TradePlan if the signal clears the minimum R:R bar and the
     position sizes out to at least one valid lot-step parcel, else None.
 
-    The position is split evenly across the nearest `num_targets_to_use`
-    targets in the message (1 = only the first/nearest target, no scaling
-    out; 2+ = partial take-profits). All parcels share the same entry and
-    stop loss, so total dollar risk is unchanged by how many targets are
-    used - only how the reward is realised changes.
+    The nearest `num_targets_to_use` targets form the candidate set. Targets
+    whose individual reward/risk is below `min_risk_reward` are dropped.
+    The remaining targets receive equal volume parcels. All parcels share
+    the same entry and stop loss, so total dollar risk is unchanged.
     """
-    n = max(1, min(num_targets_to_use, len(signal.targets)))
-    targets_used = signal.targets[:n]
-
     entry = signal.entry
     stop_loss = signal.stop_loss
-
     risk_distance = abs(entry - stop_loss)
     if risk_distance <= 0:
         return None
 
-    # Sanity check: for a BUY, stop must be below entry and all targets above;
-    # for SELL, reverse. A target on the wrong side of entry is a malformed
-    # signal and the whole trade is rejected rather than silently dropping it.
     if signal.direction == "buy":
-        if not (stop_loss < entry) or any(t <= entry for t in targets_used):
+        if not (stop_loss < entry):
             return None
     else:
-        if not (entry < stop_loss) or any(t >= entry for t in targets_used):
+        if not (entry < stop_loss):
             return None
 
-    # Equal-weighted average reward across the parcels we'll actually take.
+    n = max(1, min(num_targets_to_use, len(signal.targets)))
+    candidate_targets = signal.targets[:n]
+
+    if signal.direction == "buy":
+        targets_used = [
+            target for target in candidate_targets
+            if target > entry
+            and abs(target - entry) / risk_distance >= min_risk_reward
+        ]
+    else:
+        targets_used = [
+            target for target in candidate_targets
+            if target < entry
+            and abs(target - entry) / risk_distance >= min_risk_reward
+        ]
+
+    if not targets_used:
+        return None
+
     reward_distances = [abs(t - entry) for t in targets_used]
     avg_reward_distance = sum(reward_distances) / len(reward_distances)
     risk_reward = avg_reward_distance / risk_distance
-    if risk_reward < min_risk_reward:
-        return None
 
     risk_amount = account_balance * (risk_percent / 100.0)
     # $ risk = volume_lots * contract_size * risk_distance (price units).
@@ -110,7 +120,7 @@ def evaluate_signal(
     # is correct whatever Exness's lot size for this symbol actually is.
     total_volume_raw = risk_amount / (constraints.contract_size * risk_distance)
 
-    volume_parts = _split_volume(total_volume_raw, n, constraints)
+    volume_parts = _split_volume(total_volume_raw, len(targets_used), constraints)
     if not volume_parts:
         return None
 
@@ -126,4 +136,6 @@ def evaluate_signal(
         total_volume=total_volume,
         risk_amount=risk_amount,
         parcels=parcels,
+        breakeven_trigger=signal.targets[0] if signal.targets else None,
+        breakeven_price=entry,
     )

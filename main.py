@@ -29,6 +29,7 @@ logging.basicConfig(
 log = logging.getLogger("main")
 
 mt5_client = Mt5Client()
+_breakeven_tasks = set()
 
 # Dedup guard: remembers recently-seen Telegram message IDs so a redelivered
 # message (e.g. after a reconnect) can't trigger a second trade on the same
@@ -178,6 +179,23 @@ async def handle_message(message_id: int, sent_at: datetime, text: str):
                 i, len(plan.parcels), parcel.volume, parcel.take_profit,
             )
 
+    if (
+        not config.DRY_RUN
+        and config.BREAKEVEN_AT_TP1
+        and plan.breakeven_trigger is not None
+        and plan.breakeven_price is not None
+    ):
+        task = asyncio.create_task(
+            mt5_client.manage_breakeven_async(
+                symbol=plan.instrument,
+                direction=plan.direction,
+                trigger_price=plan.breakeven_trigger,
+                breakeven_price=plan.breakeven_price,
+            )
+        )
+        _breakeven_tasks.add(task)
+        task.add_done_callback(_breakeven_tasks.discard)
+
 
 async def main():
     client = build_client()
@@ -185,6 +203,10 @@ async def main():
         async with client:
             await run_listener(client, handle_message)
     finally:
+        for task in list(_breakeven_tasks):
+            task.cancel()
+        if _breakeven_tasks:
+            await asyncio.gather(*_breakeven_tasks, return_exceptions=True)
         mt5_client.shutdown()
 
 

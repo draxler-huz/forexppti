@@ -1,28 +1,24 @@
 """
-Turns a raw Telegram message (free-text, emoji-decorated) into a structured
-signal dict, or None if the message doesn't look like a trade signal at all.
+Turns a Telegram channel message into a structured trade signal, or None for
+chatter and TP-hit/result updates.
 
-Designed around messages shaped like:
+The channel format is based on:
 
-    🔻 XAUUSD — SELL NOW
-    💰 ENTRY ZONE ➤ 3649 – 3653
-    🎯 PROFIT TARGETS
-    ✅ TARGET 01 — 3645
-    ✅ TARGET 02 — 3641
-    ✅ TARGET 03 — 3637
-    ✅ TARGET 04 — 3633
-    🏆 TARGET 05 — 3329
-    ❌ STOP LOSS 🛑 3664
+    📉XAUUSD 🟥 NOW
+    ➡️SELL | ENTRY 3575
+    ➡️TP¹ 3572
+    ➡️TP² 3569
+    ❌SL  3581
 
-It is deliberately tolerant: punctuation/emoji/dashes between a label and its
-number can vary, so we match on keywords and pull the first number(s) that
-follow on the same line (or, for entry zones, two numbers separated by a dash).
+It also tolerates ASCII TP labels, entry zones, and STOP LOSS labels.
 """
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import List, Optional
 
-NUMBER = r"[-+]?\d{1,6}(?:\.\d+)?"
+NUMBER = r"\d{1,6}(?:\.\d+)?"
+_SUPERSCRIPT_MAP = str.maketrans("¹²³⁴⁵⁶⁷⁸⁹⁰", "1234567890")
 
 
 @dataclass
@@ -40,12 +36,27 @@ class Signal:
         return (self.entry_low + self.entry_high) / 2
 
 
+def _normalize(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).translate(_SUPERSCRIPT_MAP)
+
+
+def _is_update(text: str) -> bool:
+    """Reject TP-hit and completed-result messages before signal parsing."""
+    normalized = _normalize(text).upper()
+    if re.search(r"\bTP\s*\d?\s*HIT\b", normalized):
+        return True
+    if "ALL" in normalized and "TP" in normalized and "HIT" in normalized:
+        return True
+    return False
+
+
 def _find_direction(text: str) -> Optional[str]:
-    if re.search(r"\bBUY\b", text, re.IGNORECASE):
-        return "buy"
-    if re.search(r"\bSELL\b", text, re.IGNORECASE):
-        return "sell"
-    return None
+    match = re.search(r"\b(BUY|SELL)\s*\|", text, re.IGNORECASE)
+    if match:
+        return match.group(1).lower()
+
+    match = re.search(r"\b(BUY|SELL)\b", text, re.IGNORECASE)
+    return match.group(1).lower() if match else None
 
 
 def _find_instrument(text: str, signal_keyword: str) -> bool:
@@ -56,7 +67,7 @@ def _find_instrument(text: str, signal_keyword: str) -> bool:
 
 def _find_entry_zone(text: str):
     m = re.search(
-        r"ENTRY[^0-9\-]{0,15}(" + NUMBER + r")\s*[-–—to]+\s*(" + NUMBER + r")",
+        r"\bENTRY\b\s*(" + NUMBER + r")\s*[-–—]\s*(" + NUMBER + r")",
         text,
         re.IGNORECASE,
     )
@@ -64,8 +75,7 @@ def _find_entry_zone(text: str):
         a, b = float(m.group(1)), float(m.group(2))
         return min(a, b), max(a, b)
 
-    # Single-price entry (no zone), e.g. "ENTRY 3650"
-    m = re.search(r"ENTRY[^0-9\-]{0,15}(" + NUMBER + r")", text, re.IGNORECASE)
+    m = re.search(r"\bENTRY\b\s*(" + NUMBER + r")", text, re.IGNORECASE)
     if m:
         price = float(m.group(1))
         return price, price
@@ -74,40 +84,70 @@ def _find_entry_zone(text: str):
 
 
 def _find_targets(text: str) -> List[float]:
+    normalized = _normalize(text)
     targets = []
-    for m in re.finditer(r"TARGET\s*0?(\d+)[^\d\-]{0,10}(" + NUMBER + r")", text, re.IGNORECASE):
-        idx = int(m.group(1))
-        price = float(m.group(2))
-        targets.append((idx, price))
-    targets.sort(key=lambda t: t[0])
+    for match in re.finditer(
+        r"\bTP\s*(\d+)\s*[:\-–—]?\s*(" + NUMBER + r")",
+        normalized,
+        re.IGNORECASE,
+    ):
+        targets.append((int(match.group(1)), float(match.group(2))))
+    targets.sort(key=lambda target: target[0])
     return [price for _, price in targets]
 
 
 def _find_stop_loss(text: str) -> Optional[float]:
-    m = re.search(r"STOP\s*LOSS[^0-9\-]{0,10}(" + NUMBER + r")", text, re.IGNORECASE)
+    m = re.search(r"\bSL\b\s*[:\-–—]?\s*(" + NUMBER + r")", text, re.IGNORECASE)
     if m:
         return float(m.group(1))
-    m = re.search(r"\bSL\b[^0-9\-]{0,10}(" + NUMBER + r")", text, re.IGNORECASE)
-    if m:
-        return float(m.group(1))
-    return None
+    m = re.search(
+        r"\bSTOP\s*LOSS\b\s*[:\-–—]?\s*(" + NUMBER + r")",
+        text,
+        re.IGNORECASE,
+    )
+    return float(m.group(1)) if m else None
+
+
+def _validate(
+    direction: str,
+    entry_low: float,
+    entry_high: float,
+    stop_loss: float,
+    targets: List[float],
+) -> bool:
+    entry = (entry_low + entry_high) / 2
+    if direction == "sell":
+        if stop_loss <= entry:
+            return False
+        if any(target >= entry for target in targets):
+            return False
+    else:
+        if stop_loss >= entry:
+            return False
+        if any(target <= entry for target in targets):
+            return False
+    return True
 
 
 def parse_signal(text: str, signal_keyword: str, broker_symbol: str) -> Optional[Signal]:
-    """
-    Returns a Signal if `text` contains enough fields to act on, else None.
-    `signal_keyword` is the plain-text instrument name the channel writes
-    (e.g. "XAUUSD"); messages about other instruments are ignored.
-    `broker_symbol` is the exact, possibly-suffixed symbol name your broker
-    trades it under (e.g. "XAUUSDm") and is what ends up on the Signal.
-    """
+    if not text or _is_update(text):
+        return None
+    if not _find_instrument(text, signal_keyword):
+        return None
+
     direction = _find_direction(text)
-    matched = _find_instrument(text, signal_keyword)
     entry_low, entry_high = _find_entry_zone(text)
     stop_loss = _find_stop_loss(text)
     targets = _find_targets(text)
 
-    if not (direction and matched and entry_low and stop_loss and targets):
+    if not (
+        direction
+        and entry_low is not None
+        and stop_loss is not None
+        and targets
+    ):
+        return None
+    if not _validate(direction, entry_low, entry_high, stop_loss, targets):
         return None
 
     return Signal(

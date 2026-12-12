@@ -51,7 +51,6 @@ PRICE_DEVIATION_POINTS = int(_get("PRICE_DEVIATION_POINTS", "50"))
 # --- Trading / risk settings ---
 MIN_RISK_REWARD = float(_get("MIN_RISK_REWARD", "1.0"))
 RISK_PERCENT = float(_get("RISK_PERCENT", "1.0"))
-NUM_TARGETS_TO_USE = int(_get("NUM_TARGETS_TO_USE", "1"))  # how many nearest targets to scale out across
 
 LOG_FILE = _get("LOG_FILE", "bot.log")
 

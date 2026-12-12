@@ -1,11 +1,8 @@
 """
-Decides whether a parsed Signal is worth trading, and how to split the
-position (in lots) across multiple take-profit targets, based on account
-balance, the symbol's real contract size/volume constraints, and configured
-risk settings.
+Evaluates a signal and allocates risk-sized volume across TP1/TP2/TP3.
 """
-import math
 from dataclasses import dataclass, field
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from typing import List
 
 from signal_parser import Signal
@@ -13,10 +10,8 @@ from signal_parser import Signal
 
 @dataclass
 class SymbolConstraints:
-    """The broker-specific facts needed to size a position correctly.
-    Fetched from MT5 in mt5_client.py; defined here (rather than there) so
-    this module has no dependency on the Windows-only MetaTrader5 package."""
-    contract_size: float  # e.g. how many troy ounces one lot of XAUUSDm represents
+    """Broker-specific contract and lot constraints fetched from MT5."""
+    contract_size: float
     volume_min: float
     volume_max: float
     volume_step: float
@@ -24,39 +19,52 @@ class SymbolConstraints:
 
 @dataclass
 class Parcel:
-    """One slice of the overall position, exiting at its own take-profit."""
-    volume: float  # lots, always positive - direction is carried on TradePlan
+    """A tranche of the position, closed automatically at its take-profit."""
+    volume: float
     take_profit: float
 
 
 @dataclass
 class TradePlan:
     instrument: str
-    direction: str  # "buy" or "sell"
+    direction: str
     entry: float
     stop_loss: float
-    risk_reward: float  # weighted average across all parcels
+    risk_reward: float
     total_volume: float
     risk_amount: float
+    final_take_profit: float
     parcels: List[Parcel] = field(default_factory=list)
+    trail_trigger: float | None = None
+    trail_stop: float | None = None
 
 
-def _round_down_to_step(value: float, step: float) -> float:
-    if step <= 0:
-        return value
-    return math.floor(value / step) * step
+def _allocate_units(total_units: int, weights: List[float], minimum_units: int) -> List[int]:
+    """Allocate lot-step units by weight, preserving all units and a minimum per tranche."""
+    quotas = [total_units * weight / sum(weights) for weight in weights]
+    units = [max(minimum_units, int(quota)) for quota in quotas]
+
+    while sum(units) > total_units:
+        candidates = [
+            index for index, value in enumerate(units)
+            if value > minimum_units
+        ]
+        if not candidates:
+            return []
+        index = max(candidates, key=lambda i: units[i] - quotas[i])
+        units[index] -= 1
+
+    while sum(units) < total_units:
+        index = max(range(len(units)), key=lambda i: quotas[i] - units[i])
+        units[index] += 1
+
+    return units
 
 
-def _split_volume(total_volume: float, n: int, constraints: SymbolConstraints) -> List[float]:
-    """Split total_volume into n parts, each rounded down to a valid lot
-    step and at least volume_min, dropping any part that doesn't meet
-    volume_min."""
-    raw_part = total_volume / n
-    part = _round_down_to_step(raw_part, constraints.volume_step)
-    part = min(part, constraints.volume_max)
-    if part < constraints.volume_min:
-        return []
-    return [part] * n
+def _volume_units(volume: float, step: float, rounding: str) -> int:
+    return int(
+        (Decimal(str(volume)) / Decimal(str(step))).to_integral_value(rounding=rounding)
+    )
 
 
 def evaluate_signal(
@@ -64,59 +72,81 @@ def evaluate_signal(
     account_balance: float,
     min_risk_reward: float,
     risk_percent: float,
-    num_targets_to_use: int,
     constraints: SymbolConstraints,
 ) -> TradePlan | None:
     """
-    Returns a TradePlan if the signal clears the minimum R:R bar and the
-    position sizes out to at least one valid lot-step parcel, else None.
+    Size total volume from account risk, then allocate 50/30/20 across TP1-3.
 
-    The position is split evenly across the nearest `num_targets_to_use`
-    targets in the message (1 = only the first/nearest target, no scaling
-    out; 2+ = partial take-profits). All parcels share the same entry and
-    stop loss, so total dollar risk is unchanged by how many targets are
-    used - only how the reward is realised changes.
+    Smaller valid positions use TP1 + runner at TP3, then TP1 only when they
+    cannot support multiple broker-minimum tranches. The R:R gate uses the
+    actual tranche volumes after lot-step rounding.
     """
-    n = max(1, min(num_targets_to_use, len(signal.targets)))
-    targets_used = signal.targets[:n]
+    if not signal.targets or constraints.volume_step <= 0 or constraints.contract_size <= 0:
+        return None
 
     entry = signal.entry
     stop_loss = signal.stop_loss
-
     risk_distance = abs(entry - stop_loss)
     if risk_distance <= 0:
         return None
 
-    # Sanity check: for a BUY, stop must be below entry and all targets above;
-    # for SELL, reverse. A target on the wrong side of entry is a malformed
-    # signal and the whole trade is rejected rather than silently dropping it.
     if signal.direction == "buy":
-        if not (stop_loss < entry) or any(t <= entry for t in targets_used):
+        if stop_loss >= entry or any(target <= entry for target in signal.targets[:3]):
+            return None
+    elif signal.direction == "sell":
+        if stop_loss <= entry or any(target >= entry for target in signal.targets[:3]):
             return None
     else:
-        if not (entry < stop_loss) or any(t >= entry for t in targets_used):
-            return None
-
-    # Equal-weighted average reward across the parcels we'll actually take.
-    reward_distances = [abs(t - entry) for t in targets_used]
-    avg_reward_distance = sum(reward_distances) / len(reward_distances)
-    risk_reward = avg_reward_distance / risk_distance
-    if risk_reward < min_risk_reward:
         return None
 
-    risk_amount = account_balance * (risk_percent / 100.0)
-    # $ risk = volume_lots * contract_size * risk_distance (price units).
-    # contract_size comes straight from the broker's own symbol info, so this
-    # is correct whatever Exness's lot size for this symbol actually is.
-    total_volume_raw = risk_amount / (constraints.contract_size * risk_distance)
-
-    volume_parts = _split_volume(total_volume_raw, n, constraints)
-    if not volume_parts:
+    risk_budget = account_balance * (risk_percent / 100.0)
+    total_volume_raw = risk_budget / (constraints.contract_size * risk_distance)
+    step = Decimal(str(constraints.volume_step))
+    minimum_units = max(
+        1,
+        _volume_units(constraints.volume_min, constraints.volume_step, ROUND_CEILING),
+    )
+    maximum_units = _volume_units(
+        constraints.volume_max, constraints.volume_step, ROUND_FLOOR
+    )
+    total_units = _volume_units(total_volume_raw, constraints.volume_step, ROUND_FLOOR)
+    if (
+        total_units < minimum_units
+        or maximum_units < minimum_units
+        or total_units > maximum_units
+    ):
         return None
 
-    parcels = [Parcel(volume=v, take_profit=tp) for v, tp in zip(volume_parts, targets_used)]
-    total_volume = sum(p.volume for p in parcels)
+    if total_units >= minimum_units * 3 and len(signal.targets) >= 3:
+        target_indices = [0, 1, 2]
+        weights = [0.50, 0.30, 0.20]
+    elif total_units >= minimum_units * 2 and len(signal.targets) >= 2:
+        target_indices = [0, min(2, len(signal.targets) - 1)]
+        weights = [0.50, 0.50]
+    else:
+        target_indices = [0]
+        weights = [1.0]
 
+    tranche_units = _allocate_units(total_units, weights, minimum_units)
+    if not tranche_units or any(units > maximum_units for units in tranche_units):
+        return None
+
+    parcels = [
+        Parcel(
+            volume=float(step * units),
+            take_profit=signal.targets[target_index],
+        )
+        for target_index, units in zip(target_indices, tranche_units)
+    ]
+    total_volume = sum(parcel.volume for parcel in parcels)
+    weighted_reward = sum(
+        parcel.volume * abs(parcel.take_profit - entry) for parcel in parcels
+    )
+    risk_reward = weighted_reward / (total_volume * risk_distance)
+    if risk_reward + 1e-12 < min_risk_reward:
+        return None
+
+    trail_trigger = signal.targets[1] if len(signal.targets) > 1 else None
     return TradePlan(
         instrument=signal.instrument,
         direction=signal.direction,
@@ -124,6 +154,9 @@ def evaluate_signal(
         stop_loss=stop_loss,
         risk_reward=risk_reward,
         total_volume=total_volume,
-        risk_amount=risk_amount,
+        risk_amount=total_volume * constraints.contract_size * risk_distance,
+        final_take_profit=parcels[-1].take_profit,
         parcels=parcels,
+        trail_trigger=trail_trigger,
+        trail_stop=signal.targets[0] if trail_trigger is not None else None,
     )

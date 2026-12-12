@@ -13,7 +13,7 @@ from datetime import datetime, time, timezone
 import MetaTrader5 as mt5
 
 import config
-from risk_manager import SymbolConstraints
+from risk_manager import SymbolConstraints, TradePlan
 
 log = logging.getLogger(__name__)
 
@@ -126,7 +126,7 @@ class Mt5Client:
         request = {
             "action": mt5.TRADE_ACTION_DEAL,
             "symbol": symbol,
-            "volume": round(volume, 2),
+            "volume": volume,
             "type": order_type,
             "price": price,
             "sl": stop_loss,
@@ -157,6 +157,98 @@ class Mt5Client:
             "comment": result.comment,
         }
 
+    def has_open_positions(self, symbol: str) -> bool:
+        positions = mt5.positions_get(symbol=symbol)
+        if positions is None:
+            code, desc = mt5.last_error()
+            raise RuntimeError(f"Could not read open positions ({code}: {desc})")
+        return bool(positions)
+
+    def _matching_position(self, symbol: str, direction: str):
+        positions = mt5.positions_get(symbol=symbol)
+        if positions is None:
+            code, desc = mt5.last_error()
+            raise RuntimeError(f"Could not read open positions ({code}: {desc})")
+        expected_type = mt5.POSITION_TYPE_BUY if direction == "buy" else mt5.POSITION_TYPE_SELL
+        return next(
+            (
+                position for position in positions
+                if position.magic == config.MAGIC_NUMBER
+                and position.type == expected_type
+            ),
+            None,
+        )
+
+    def _trigger_reached(self, symbol: str, direction: str, target: float) -> bool:
+        tick = mt5.symbol_info_tick(symbol)
+        if tick is None:
+            return False
+        return tick.bid >= target if direction == "buy" else tick.ask <= target
+
+    def _close_partial_position(self, position, direction: str, volume: float) -> None:
+        tick = mt5.symbol_info_tick(position.symbol)
+        if tick is None:
+            raise RuntimeError(f"No live tick for '{position.symbol}'.")
+
+        closing_buy = direction == "sell"
+        request = {
+            "action": mt5.TRADE_ACTION_DEAL,
+            "symbol": position.symbol,
+            "position": position.ticket,
+            "volume": volume,
+            "type": mt5.ORDER_TYPE_BUY if closing_buy else mt5.ORDER_TYPE_SELL,
+            "price": tick.ask if closing_buy else tick.bid,
+            "deviation": config.PRICE_DEVIATION_POINTS,
+            "magic": config.MAGIC_NUMBER,
+            "comment": "telegram-signal-bot",
+            "type_time": mt5.ORDER_TIME_GTC,
+            "type_filling": self._pick_filling_mode(position.symbol),
+        }
+        result = mt5.order_send(request)
+        if result is None:
+            code, desc = mt5.last_error()
+            raise RuntimeError(f"Partial close failed ({code}: {desc})")
+        if result.retcode != mt5.TRADE_RETCODE_DONE:
+            raise RuntimeError(
+                f"Partial close rejected: retcode={result.retcode} comment={result.comment}"
+            )
+        log.info(
+            "Closed %.2f lots of position %s at TP tranche",
+            volume,
+            position.ticket,
+        )
+
+    def _move_position_stop(self, position, new_stop: float, direction: str) -> None:
+        old_stop = float(position.sl or 0)
+        improves_stop = (
+            new_stop > old_stop if direction == "buy"
+            else old_stop == 0 or new_stop < old_stop
+        )
+        if not improves_stop:
+            return
+
+        request = {
+            "action": mt5.TRADE_ACTION_SLTP,
+            "symbol": position.symbol,
+            "position": position.ticket,
+            "sl": new_stop,
+            "tp": position.tp,
+        }
+        result = mt5.order_send(request)
+        if result is None:
+            code, desc = mt5.last_error()
+            raise RuntimeError(f"Stop update failed ({code}: {desc})")
+        if result.retcode != mt5.TRADE_RETCODE_DONE:
+            raise RuntimeError(
+                f"Stop update rejected: retcode={result.retcode} comment={result.comment}"
+            )
+        log.info(
+            "Moved position %s stop from %.3f to %.3f",
+            position.ticket,
+            old_stop,
+            new_stop,
+        )
+
     # --- async wrappers used from the Telethon event handler ---
     # Each runs the real (blocking) call on the dedicated MT5 thread above,
     # so it never blocks the asyncio event loop that Telethon relies on for
@@ -182,3 +274,99 @@ class Mt5Client:
             _mt5_executor,
             lambda: self.place_market_order(symbol, direction, volume, stop_loss, take_profit),
         )
+
+    async def has_open_positions_async(self, symbol: str) -> bool:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            _mt5_executor, self.has_open_positions, symbol
+        )
+
+    async def _wait_for_target(self, plan: TradePlan, target: float) -> bool:
+        loop = asyncio.get_running_loop()
+        while True:
+            status = await loop.run_in_executor(
+                _mt5_executor,
+                lambda: (
+                    self._matching_position(plan.instrument, plan.direction),
+                    self._trigger_reached(plan.instrument, plan.direction, target),
+                ),
+            )
+            position, reached = status
+            if position is None:
+                return False
+            if reached:
+                return True
+            await asyncio.sleep(1)
+
+    async def _manage_target(
+        self,
+        plan: TradePlan,
+        target: float,
+        tranche_volume: float | None,
+        new_stop: float | None,
+    ) -> bool:
+        if not await self._wait_for_target(plan, target):
+            return False
+
+        loop = asyncio.get_running_loop()
+        if tranche_volume is not None:
+            position = await loop.run_in_executor(
+                _mt5_executor,
+                self._matching_position,
+                plan.instrument,
+                plan.direction,
+            )
+            if position is None:
+                return False
+            await loop.run_in_executor(
+                _mt5_executor,
+                self._close_partial_position,
+                position,
+                plan.direction,
+                tranche_volume,
+            )
+
+        if new_stop is not None:
+            position = await loop.run_in_executor(
+                _mt5_executor,
+                self._matching_position,
+                plan.instrument,
+                plan.direction,
+            )
+            if position is not None:
+                await loop.run_in_executor(
+                    _mt5_executor,
+                    self._move_position_stop,
+                    position,
+                    new_stop,
+                    plan.direction,
+                )
+        return True
+
+    async def manage_trade_async(self, plan: TradePlan) -> None:
+        if len(plan.parcels) <= 1:
+            return
+
+        first_tranche = plan.parcels[0]
+        if not await self._manage_target(
+            plan,
+            first_tranche.take_profit,
+            first_tranche.volume,
+            plan.entry,
+        ):
+            return
+
+        second_tranche = next(
+            (
+                parcel for parcel in plan.parcels[1:]
+                if parcel.take_profit == plan.trail_trigger
+            ),
+            None,
+        )
+        if plan.trail_trigger is not None:
+            await self._manage_target(
+                plan,
+                plan.trail_trigger,
+                second_tranche.volume if second_tranche else None,
+                plan.trail_stop,
+            )

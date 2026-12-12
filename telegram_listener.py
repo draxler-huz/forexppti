@@ -1,0 +1,42 @@
+"""
+Listens to a Telegram channel the user FOLLOWS (not owns/admins), using
+their own Telegram account via Telethon. A bot token cannot read a channel
+unless it has been added as an admin, so this logs in as the user instead.
+
+The very first run will prompt for a login code sent to TELEGRAM_PHONE via
+Telegram (and a 2FA password if enabled). After that, a session file
+(telegram_session.session) stores the login so it won't ask again.
+"""
+import logging
+
+from telethon import TelegramClient, events
+
+import config
+
+log = logging.getLogger(__name__)
+
+SESSION_NAME = "telegram_session"
+
+
+def build_client() -> TelegramClient:
+    return TelegramClient(SESSION_NAME, config.TELEGRAM_API_ID, config.TELEGRAM_API_HASH)
+
+
+async def run_listener(client: TelegramClient, on_message):
+    """
+    on_message: async callable(text: str) -> None, invoked for every new
+    message posted in the configured channel.
+    """
+    await client.start(phone=config.TELEGRAM_PHONE)
+    log.info("Telegram login OK. Watching channel: %s", config.TELEGRAM_CHANNEL)
+
+    @client.on(events.NewMessage(chats=config.TELEGRAM_CHANNEL))
+    async def _handler(event):
+        text = event.raw_text or ""
+        log.info("New channel message (%d chars)", len(text))
+        try:
+            await on_message(text)
+        except Exception:
+            log.exception("Error handling message")
+
+    await client.run_until_disconnected()

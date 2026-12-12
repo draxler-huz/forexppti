@@ -1,0 +1,62 @@
+"""
+Central place that loads all settings from environment variables (.env file).
+Nothing else in the project should call os.getenv() directly - import from here.
+"""
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+def _get(name: str, default=None, required: bool = False):
+    value = os.getenv(name, default)
+    if required and not value:
+        raise RuntimeError(
+            f"Missing required setting '{name}'. Copy .env.example to .env and fill it in."
+        )
+    return value
+
+
+# --- Telegram ---
+TELEGRAM_API_ID = int(_get("TELEGRAM_API_ID", required=True))
+TELEGRAM_API_HASH = _get("TELEGRAM_API_HASH", required=True)
+TELEGRAM_PHONE = _get("TELEGRAM_PHONE", required=True)
+TELEGRAM_CHANNEL = _get("TELEGRAM_CHANNEL", required=True)
+
+# --- MetaTrader 5 / Exness ---
+# Leave these three blank to just attach to whatever account is already
+# logged into the open MT5 terminal on this PC (the normal case once you've
+# logged in manually). Fill them in only if you want the script itself to
+# log in (e.g. running headless, no one at the terminal first).
+MT5_LOGIN = _get("MT5_LOGIN", "")
+MT5_PASSWORD = _get("MT5_PASSWORD", "")
+MT5_SERVER = _get("MT5_SERVER", "")
+# Only needed if mt5.initialize() can't auto-find the terminal - the full
+# path to terminal64.exe, e.g. "C:\\Program Files\\Exness MetaTrader 5\\terminal64.exe"
+MT5_TERMINAL_PATH = _get("MT5_TERMINAL_PATH", "")
+
+# The exact, broker-specific symbol name to actually trade, as it appears in
+# your MT5 Market Watch (Exness often suffixes it, e.g. "XAUUSDm").
+MT5_SYMBOL = _get("MT5_SYMBOL", "XAUUSDm", required=True)
+
+# The plain-text keyword to look for in Telegram messages to recognise a
+# signal as being about this instrument. Channels write "XAUUSD", not your
+# broker's suffixed symbol name, so this is deliberately separate from
+# MT5_SYMBOL above.
+SIGNAL_KEYWORD = _get("SIGNAL_KEYWORD", "XAUUSD")
+
+MAGIC_NUMBER = int(_get("MAGIC_NUMBER", "26121201"))
+PRICE_DEVIATION_POINTS = int(_get("PRICE_DEVIATION_POINTS", "50"))
+
+# --- Trading / risk settings ---
+MIN_RISK_REWARD = float(_get("MIN_RISK_REWARD", "1.0"))
+RISK_PERCENT = float(_get("RISK_PERCENT", "1.0"))
+NUM_TARGETS_TO_USE = int(_get("NUM_TARGETS_TO_USE", "1"))  # how many nearest targets to scale out across
+
+LOG_FILE = _get("LOG_FILE", "bot.log")
+
+# When true, the bot does everything (reads Telegram, parses, sizes the
+# trade) but logs the order it WOULD place instead of calling MT5's
+# order_send. Use this to safely exercise the full pipeline, including
+# while the market is closed, before ever risking an order.
+DRY_RUN = _get("DRY_RUN", "true").strip().lower() in ("1", "true", "yes")

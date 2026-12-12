@@ -95,9 +95,26 @@ async def handle_message(message_id: int, sent_at: datetime, text: str):
     try:
         balance = await mt5_client.get_balance_async()
         constraints = await mt5_client.get_symbol_constraints_async(config.MT5_SYMBOL)
+        realized_pnl_today = await mt5_client.get_today_realized_pnl_async()
     except Exception:
         log.exception("Could not read MT5 account/symbol info, skipping signal.")
         return
+
+    # Circuit breaker: balance already reflects today's realized P&L (MT5's
+    # "balance" excludes floating P&L on open positions), so balance minus
+    # today's realized P&L approximates what the account started the day
+    # with - assuming no deposits/withdrawals happened today.
+    day_start_balance = balance - realized_pnl_today
+    if day_start_balance > 0 and realized_pnl_today < 0:
+        loss_percent = (-realized_pnl_today / day_start_balance) * 100
+        if loss_percent >= config.MAX_DAILY_LOSS_PERCENT:
+            log.warning(
+                "Circuit breaker TRIPPED: today's realized loss is %.1f%% of day-start "
+                "balance (limit %.1f%%). Skipping all new trades until the next UTC day. "
+                "realized_pnl=$%.2f day_start_balance=$%.2f",
+                loss_percent, config.MAX_DAILY_LOSS_PERCENT, realized_pnl_today, day_start_balance,
+            )
+            return
 
     plan = evaluate_signal(
         signal,

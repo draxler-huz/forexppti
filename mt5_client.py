@@ -8,6 +8,7 @@ local shared memory, not over the network itself.
 import asyncio
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, time, timezone
 
 import MetaTrader5 as mt5
 
@@ -83,6 +84,20 @@ class Mt5Client:
             volume_step=float(info.volume_step),
         )
 
+    def get_today_realized_pnl(self) -> float:
+        """
+        Sum of profit + swap + commission for every deal (open and close
+        legs) since midnight UTC. This is realized P&L only - it does not
+        include floating P&L on any still-open position, which is exactly
+        what you want for a "how much have I actually lost today" check.
+        """
+        now = datetime.now(timezone.utc)
+        today_start = datetime.combine(now.date(), time.min, tzinfo=timezone.utc)
+        deals = mt5.history_deals_get(today_start, now)
+        if deals is None:
+            return 0.0
+        return sum(d.profit + d.swap + d.commission for d in deals)
+
     def _pick_filling_mode(self, symbol: str) -> int:
         info = mt5.symbol_info(symbol)
         flags = info.filling_mode if info else 0
@@ -154,6 +169,10 @@ class Mt5Client:
     async def get_symbol_constraints_async(self, symbol: str) -> SymbolConstraints:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(_mt5_executor, self.get_symbol_constraints, symbol)
+
+    async def get_today_realized_pnl_async(self) -> float:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(_mt5_executor, self.get_today_realized_pnl)
 
     async def place_market_order_async(
         self, symbol: str, direction: str, volume: float, stop_loss: float, take_profit: float

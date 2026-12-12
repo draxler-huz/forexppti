@@ -50,6 +50,13 @@ Every decision — parsed, accepted, rejected, and why — is written to
 - **Duplicate protection**: each Telegram message ID is only ever processed
   once per run, so a redelivered message can't trigger a second trade on
   the same signal.
+- **Daily loss circuit breaker**: once today's realized losses (pulled from
+  MT5's own deal history, UTC day boundary) reach `MAX_DAILY_LOSS_PERCENT`
+  of what the account started the day with, no new trades are placed until
+  the next UTC day. This only stops *new* trades - any position already
+  open keeps running on its own SL/TP regardless. The day-start balance is
+  approximated as current balance minus today's realized P&L, which holds
+  as long as you haven't deposited/withdrawn funds that same day.
 
 None of these replace actually watching `bot.log`, especially early on.
 

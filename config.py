@@ -67,6 +67,12 @@ MAX_SIGNAL_AGE_MINUTES = int(_get("MAX_SIGNAL_AGE_MINUTES", "5"))
 # fresh on every message, so there's no restart needed either way.
 PAUSE_FILE = _get("PAUSE_FILE", "PAUSE")
 
+# Circuit breaker: once today's realized losses (from MT5's own deal history,
+# since midnight UTC) reach this % of today's starting balance, no new trades
+# are placed until the next UTC day. Does not affect positions already open -
+# their own SL/TP still governs them.
+MAX_DAILY_LOSS_PERCENT = float(_get("MAX_DAILY_LOSS_PERCENT", "40.0"))
+
 # When true, the bot does everything (reads Telegram, parses, sizes the
 # trade) but logs the order it WOULD place instead of calling MT5's
 # order_send. Use this to safely exercise the full pipeline, including

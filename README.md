@@ -29,9 +29,29 @@ Telegram channel  -->  signal_parser.py  -->  risk_manager.py  -->  mt5_client.p
    then splits it evenly across those targets as partial take-profits.
 4. `mt5_client.py` places one market order per parcel directly through the
    **MetaTrader5** Python package, talking to your already-open terminal.
+   MT5 calls run on a dedicated background thread (not the main event loop),
+   since MT5's API is synchronous and not safe to call from multiple threads
+   at once — this keeps the Telegram connection responsive while an order
+   is being placed.
 
 Every decision — parsed, accepted, rejected, and why — is written to
 `bot.log` as well as the console.
+
+## Safety guardrails
+
+- **Kill switch**: create an empty file named `PAUSE` (configurable via
+  `PAUSE_FILE`) in the project folder to instantly stop all new trades —
+  checked on every incoming message, so there's no delay or restart needed.
+  Delete the file to resume.
+- **Stale-signal gate**: a message older than `MAX_SIGNAL_AGE_MINUTES` (from
+  when it was posted to when the bot processes it) is skipped rather than
+  traded — guards against acting on a backlog of messages after a
+  reconnect, where the entry zone is no longer meaningful.
+- **Duplicate protection**: each Telegram message ID is only ever processed
+  once per run, so a redelivered message can't trigger a second trade on
+  the same signal.
+
+None of these replace actually watching `bot.log`, especially early on.
 
 ## Requirements
 

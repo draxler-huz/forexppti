@@ -24,8 +24,9 @@ def build_client() -> TelegramClient:
 
 async def run_listener(client: TelegramClient, on_message):
     """
-    on_message: async callable(text: str) -> None, invoked for every new
-    message posted in the configured channel.
+    on_message: async callable(message_id: int, sent_at: datetime, text: str) -> None,
+    invoked for every new message posted in the configured channel.
+    sent_at is timezone-aware UTC, as Telethon provides it.
     """
     await client.start(phone=config.TELEGRAM_PHONE)
     log.info("Telegram login OK. Watching channel: %s", config.TELEGRAM_CHANNEL)
@@ -33,10 +34,10 @@ async def run_listener(client: TelegramClient, on_message):
     @client.on(events.NewMessage(chats=config.TELEGRAM_CHANNEL))
     async def _handler(event):
         text = event.raw_text or ""
-        log.info("New channel message (%d chars)", len(text))
+        log.info("New channel message id=%s (%d chars)", event.id, len(text))
         try:
-            await on_message(text)
+            await on_message(event.id, event.date, text)
         except Exception:
-            log.exception("Error handling message")
+            log.exception("Error handling message id=%s", event.id)
 
     await client.run_until_disconnected()

@@ -55,6 +55,18 @@ NUM_TARGETS_TO_USE = int(_get("NUM_TARGETS_TO_USE", "1"))  # how many nearest ta
 
 LOG_FILE = _get("LOG_FILE", "bot.log")
 
+# A signal older than this (from when it was posted to when the bot sees it)
+# is skipped rather than traded - guards against acting on a message replayed
+# long after the fact (e.g. after a reconnect), where the entry zone is
+# almost certainly no longer meaningful.
+MAX_SIGNAL_AGE_MINUTES = int(_get("MAX_SIGNAL_AGE_MINUTES", "5"))
+
+# Kill switch: while a file with this name exists (in the project folder),
+# every incoming signal is skipped without being parsed or traded. Create an
+# empty file with this name to pause instantly; delete it to resume. Checked
+# fresh on every message, so there's no restart needed either way.
+PAUSE_FILE = _get("PAUSE_FILE", "PAUSE")
+
 # When true, the bot does everything (reads Telegram, parses, sizes the
 # trade) but logs the order it WOULD place instead of calling MT5's
 # order_send. Use this to safely exercise the full pipeline, including

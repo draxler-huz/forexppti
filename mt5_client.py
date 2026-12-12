@@ -5,7 +5,9 @@ Windows-only, and requires the Exness MT5 terminal to actually be running
 and logged in on this same PC - this package talks to the terminal over
 local shared memory, not over the network itself.
 """
+import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 import MetaTrader5 as mt5
 
@@ -13,6 +15,13 @@ import config
 from risk_manager import SymbolConstraints
 
 log = logging.getLogger(__name__)
+
+# MT5's Python API is not safe to call from multiple threads at once, and
+# every call is synchronous/blocking - calling it directly from an async
+# handler would stall Telethon's event loop for however long MT5 takes to
+# respond. A single-worker pool runs every MT5 call off the event loop while
+# still serializing them against each other.
+_mt5_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mt5")
 
 
 class Mt5Client:
@@ -132,3 +141,25 @@ class Mt5Client:
             "price": result.price,
             "comment": result.comment,
         }
+
+    # --- async wrappers used from the Telethon event handler ---
+    # Each runs the real (blocking) call on the dedicated MT5 thread above,
+    # so it never blocks the asyncio event loop that Telethon relies on for
+    # its own connection heartbeats.
+
+    async def get_balance_async(self) -> float:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(_mt5_executor, self.get_balance)
+
+    async def get_symbol_constraints_async(self, symbol: str) -> SymbolConstraints:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(_mt5_executor, self.get_symbol_constraints, symbol)
+
+    async def place_market_order_async(
+        self, symbol: str, direction: str, volume: float, stop_loss: float, take_profit: float
+    ) -> dict:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            _mt5_executor,
+            lambda: self.place_market_order(symbol, direction, volume, stop_loss, take_profit),
+        )

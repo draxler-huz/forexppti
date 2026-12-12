@@ -11,6 +11,9 @@ Requires: the Exness MT5 terminal open and logged in on this same Windows PC.
 """
 import asyncio
 import logging
+import os
+from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
 
 import config
 from mt5_client import Mt5Client
@@ -27,6 +30,22 @@ log = logging.getLogger("main")
 
 mt5_client = Mt5Client()
 
+# Dedup guard: remembers recently-seen Telegram message IDs so a redelivered
+# message (e.g. after a reconnect) can't trigger a second trade on the same
+# signal. Bounded size - oldest entries drop off rather than growing forever
+# over a long-running session.
+_SEEN_IDS_MAX = 2000
+_seen_message_ids: "OrderedDict[int, None]" = OrderedDict()
+
+
+def _already_seen(message_id: int) -> bool:
+    if message_id in _seen_message_ids:
+        return True
+    _seen_message_ids[message_id] = None
+    if len(_seen_message_ids) > _SEEN_IDS_MAX:
+        _seen_message_ids.popitem(last=False)
+    return False
+
 if config.DRY_RUN:
     log.warning("=" * 60)
     log.warning("DRY RUN MODE: parsing and sizing signals, but NOT placing")
@@ -38,7 +57,26 @@ else:
     log.warning("=" * 60)
 
 
-async def handle_message(text: str):
+async def handle_message(message_id: int, sent_at: datetime, text: str):
+    # Kill switch: create a file named PAUSE (or whatever PAUSE_FILE is set
+    # to) in the project folder to instantly stop all new trades, without
+    # touching the terminal or restarting the bot. Delete it to resume.
+    if os.path.exists(config.PAUSE_FILE):
+        log.warning("Paused (found '%s') - skipping message id=%s", config.PAUSE_FILE, message_id)
+        return
+
+    if _already_seen(message_id):
+        log.info("Message id=%s already processed, skipping (likely a redelivery).", message_id)
+        return
+
+    age = datetime.now(timezone.utc) - sent_at
+    if age > timedelta(minutes=config.MAX_SIGNAL_AGE_MINUTES):
+        log.info(
+            "Message id=%s is %.1f minutes old (over the %d-minute limit), skipping as stale.",
+            message_id, age.total_seconds() / 60, config.MAX_SIGNAL_AGE_MINUTES,
+        )
+        return
+
     signal = parse_signal(text, config.SIGNAL_KEYWORD, config.MT5_SYMBOL)
     if signal is None:
         log.info("Message did not parse as a tradeable signal, ignoring.")
@@ -55,8 +93,8 @@ async def handle_message(text: str):
     )
 
     try:
-        balance = mt5_client.get_balance()
-        constraints = mt5_client.get_symbol_constraints(config.MT5_SYMBOL)
+        balance = await mt5_client.get_balance_async()
+        constraints = await mt5_client.get_symbol_constraints_async(config.MT5_SYMBOL)
     except Exception:
         log.exception("Could not read MT5 account/symbol info, skipping signal.")
         return
@@ -102,7 +140,7 @@ async def handle_message(text: str):
             )
             continue
         try:
-            response = mt5_client.place_market_order(
+            response = await mt5_client.place_market_order_async(
                 symbol=plan.instrument,
                 direction=plan.direction,
                 volume=parcel.volume,

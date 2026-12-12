@@ -51,7 +51,6 @@ PRICE_DEVIATION_POINTS = int(_get("PRICE_DEVIATION_POINTS", "50"))
 # --- Trading / risk settings ---
 MIN_RISK_REWARD = float(_get("MIN_RISK_REWARD", "1.0"))
 RISK_PERCENT = float(_get("RISK_PERCENT", "1.0"))
-NUM_TARGETS_TO_USE = int(_get("NUM_TARGETS_TO_USE", "1"))  # how many nearest targets to scale out across
 
 LOG_FILE = _get("LOG_FILE", "bot.log")
 
@@ -78,7 +77,3 @@ MAX_DAILY_LOSS_PERCENT = float(_get("MAX_DAILY_LOSS_PERCENT", "40.0"))
 # order_send. Use this to safely exercise the full pipeline, including
 # while the market is closed, before ever risking an order.
 DRY_RUN = _get("DRY_RUN", "true").strip().lower() in ("1", "true", "yes")
-
-# Move the stop loss for open bot positions to entry once the first TP is
-# reached. This does not activate in dry-run mode.
-BREAKEVEN_AT_TP1 = _get("BREAKEVEN_AT_TP1", "true").strip().lower() in ("1", "true", "yes")

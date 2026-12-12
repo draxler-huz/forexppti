@@ -54,7 +54,10 @@ class SignalParserTests(unittest.TestCase):
         self.assertEqual(signal.targets, [3519, 3522, 3525, 3528, 3531, 3534, 3537])
 
     def test_target_hit_update_is_rejected(self):
-        text = "✔️#XAUUSD_SELL📉\n\n✔️𝐓𝐏 1 𝐇𝐈𝐓  40+𝐏𝐈𝐏𝐒 𝐏𝐑𝐎𝐅𝐈𝐓 𝐃𝐎𝐍𝐄"
+        text = (
+            "XAUUSD SELL | ENTRY 3575\nTP 1 HIT\nTP¹ 3572\n"
+            "TP² 3569\nSL 3581"
+        )
         self.assertIsNone(parse_signal(text, XAU, BROKER))
 
     def test_all_targets_update_is_rejected(self):

@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 import config
 from mt5_client import Mt5Client
 from risk_manager import evaluate_signal
-from signal_parser import parse_signal
+from signal_parser import Signal, parse_signal
 from telegram_listener import build_client, run_listener
 
 logging.basicConfig(
@@ -29,7 +29,8 @@ logging.basicConfig(
 log = logging.getLogger("main")
 
 mt5_client = Mt5Client()
-_breakeven_tasks = set()
+_trade_lock = asyncio.Lock()
+_management_tasks = {}
 
 # Dedup guard: remembers recently-seen Telegram message IDs so a redelivered
 # message (e.g. after a reconnect) can't trigger a second trade on the same
@@ -93,7 +94,29 @@ async def handle_message(message_id: int, sent_at: datetime, text: str):
         signal.targets,
     )
 
+    async with _trade_lock:
+        await _process_signal(signal)
+
+
+async def _process_signal(signal: Signal) -> None:
     try:
+        if not config.DRY_RUN:
+            task = _management_tasks.get(signal.instrument)
+            if task is not None and not task.done():
+                log.warning(
+                    "Skipping %s signal: another managed trade is active for %s",
+                    signal.direction.upper(),
+                    signal.instrument,
+                )
+                return
+            if await mt5_client.has_open_positions_async(signal.instrument):
+                log.warning(
+                    "Skipping %s signal: an existing position is open for %s",
+                    signal.direction.upper(),
+                    signal.instrument,
+                )
+                return
+
         balance = await mt5_client.get_balance_async()
         constraints = await mt5_client.get_symbol_constraints_async(config.MT5_SYMBOL)
         realized_pnl_today = await mt5_client.get_today_realized_pnl_async()
@@ -122,13 +145,12 @@ async def handle_message(message_id: int, sent_at: datetime, text: str):
         account_balance=balance,
         min_risk_reward=config.MIN_RISK_REWARD,
         risk_percent=config.RISK_PERCENT,
-        num_targets_to_use=config.NUM_TARGETS_TO_USE,
         constraints=constraints,
     )
 
     if plan is None:
         log.info(
-            "Signal REJECTED (R:R below %.2f, malformed levels, or position "
+            "Signal REJECTED (weighted R:R below %.2f, malformed levels, or position "
             "too small for the symbol's minimum lot step). balance=%.2f",
             config.MIN_RISK_REWARD,
             balance,
@@ -136,8 +158,8 @@ async def handle_message(message_id: int, sent_at: datetime, text: str):
         return
 
     log.info(
-        "Signal ACCEPTED: %s %s total_volume=%.2f lots entry~%.3f sl=%.3f avg_R:R=%.2f "
-        "risk=$%.2f parcels=%s",
+        "Signal ACCEPTED: %s %s volume=%.2f lots entry~%.3f sl=%.3f "
+        "weighted_R:R=%.2f risk=$%.2f tranches=%s final_tp=%.3f",
         plan.direction.upper(),
         plan.instrument,
         plan.total_volume,
@@ -146,55 +168,50 @@ async def handle_message(message_id: int, sent_at: datetime, text: str):
         plan.risk_reward,
         plan.risk_amount,
         [(p.volume, p.take_profit) for p in plan.parcels],
+        plan.final_take_profit,
     )
 
-    for i, parcel in enumerate(plan.parcels, start=1):
-        if config.DRY_RUN:
+    if config.DRY_RUN:
+        for i, parcel in enumerate(plan.parcels, start=1):
             log.info(
-                "[DRY RUN] Would place parcel %d/%d: %s %s volume=%.2f sl=%.3f tp=%.3f "
-                "(no order actually sent - set DRY_RUN=false in .env to go live)",
-                i, len(plan.parcels), plan.direction.upper(), plan.instrument,
-                parcel.volume, plan.stop_loss, parcel.take_profit,
-            )
-            continue
-        try:
-            response = await mt5_client.place_market_order_async(
-                symbol=plan.instrument,
-                direction=plan.direction,
-                volume=parcel.volume,
-                stop_loss=plan.stop_loss,
-                take_profit=parcel.take_profit,
-            )
-            log.info(
-                "Parcel %d/%d placed OK (volume=%.2f tp=%.3f): %s",
+                "[DRY RUN] Tranche %d/%d: %.2f lots at TP %.3f",
                 i,
                 len(plan.parcels),
                 parcel.volume,
                 parcel.take_profit,
-                response,
             )
-        except Exception:
-            log.exception(
-                "Parcel %d/%d order placement FAILED (volume=%.2f tp=%.3f)",
-                i, len(plan.parcels), parcel.volume, parcel.take_profit,
+        return
+
+    try:
+        response = await mt5_client.place_market_order_async(
+            symbol=plan.instrument,
+            direction=plan.direction,
+            volume=plan.total_volume,
+            stop_loss=plan.stop_loss,
+            take_profit=plan.final_take_profit,
+        )
+    except Exception:
+        log.exception("Market order placement failed for %s", plan.instrument)
+        return
+
+    log.info("Managed trade opened: %s", response)
+    task = asyncio.create_task(mt5_client.manage_trade_async(plan))
+    _management_tasks[plan.instrument] = task
+
+    def finish_management(completed_task):
+        if _management_tasks.get(plan.instrument) is completed_task:
+            _management_tasks.pop(plan.instrument, None)
+        if completed_task.cancelled():
+            return
+        error = completed_task.exception()
+        if error is not None:
+            log.error(
+                "Trade management failed for %s; broker SL/TP remain active",
+                plan.instrument,
+                exc_info=(type(error), error, error.__traceback__),
             )
 
-    if (
-        not config.DRY_RUN
-        and config.BREAKEVEN_AT_TP1
-        and plan.breakeven_trigger is not None
-        and plan.breakeven_price is not None
-    ):
-        task = asyncio.create_task(
-            mt5_client.manage_breakeven_async(
-                symbol=plan.instrument,
-                direction=plan.direction,
-                trigger_price=plan.breakeven_trigger,
-                breakeven_price=plan.breakeven_price,
-            )
-        )
-        _breakeven_tasks.add(task)
-        task.add_done_callback(_breakeven_tasks.discard)
+    task.add_done_callback(finish_management)
 
 
 async def main():
@@ -203,10 +220,10 @@ async def main():
         async with client:
             await run_listener(client, handle_message)
     finally:
-        for task in list(_breakeven_tasks):
+        for task in list(_management_tasks.values()):
             task.cancel()
-        if _breakeven_tasks:
-            await asyncio.gather(*_breakeven_tasks, return_exceptions=True)
+        if _management_tasks:
+            await asyncio.gather(*_management_tasks.values(), return_exceptions=True)
         mt5_client.shutdown()
 
 

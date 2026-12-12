@@ -21,18 +21,23 @@ Telegram channel  -->  signal_parser.py  -->  risk_manager.py  -->  mt5_client.p
 2. `signal_parser.py` extracts instrument, direction (buy/sell), entry,
    Unicode or ASCII TP labels, and stop loss from the channel message.
    TP-hit and completed-result updates are rejected explicitly.
-3. `risk_manager.py` considers the nearest `NUM_TARGETS_TO_USE` targets,
-   drops targets that individually fail `MIN_RISK_REWARD`, and — if at least
-   one target remains — sizes a position in **lots** using the symbol's real
-   contract size and volume step, then splits it evenly across passing targets.
-   Live mode can then move open bot positions to entry once TP1 is reached,
-   controlled by `BREAKEVEN_AT_TP1`.
-4. `mt5_client.py` places one market order per parcel directly through the
-   **MetaTrader5** Python package, talking to your already-open terminal.
+3. `risk_manager.py` sizes a position from `RISK_PERCENT` and the symbol's
+   live contract size, then allocates it across TP1/TP2/TP3. The bot applies
+   the `MIN_RISK_REWARD` gate to the tranche-weighted reward, after lot-step
+   rounding. For small positions it falls back to TP1 plus a TP3 runner, or
+   TP1 only when the broker's minimum lot prevents a split.
+4. `mt5_client.py` places one market order with the original stop and final
+   take-profit. While the bot is running, it closes each tranche at its
+   target, moves the remaining stop to breakeven at TP1, then trails it to
+   TP1 at TP2; the runner exits at TP3.
    MT5 calls run on a dedicated background thread (not the main event loop),
    since MT5's API is synchronous and not safe to call from multiple threads
    at once — this keeps the Telegram connection responsive while an order
    is being placed.
+
+The bot manages one open position per configured symbol. Keep it running for
+partial closes and stop adjustments; the broker-side initial stop and final
+TP remain attached to the position if the process disconnects.
 
 Every decision — parsed, accepted, rejected, and why — is written to
 `bot.log` as well as the console.
@@ -99,7 +104,7 @@ Edit `.env` and fill in:
 - `MT5_SYMBOL` — the exact symbol from step 4 (e.g. `XAUUSDm`)
 - `SIGNAL_KEYWORD` — leave as `XAUUSD` unless the channel writes it differently
 - Leave `MT5_LOGIN`/`MT5_PASSWORD`/`MT5_SERVER` blank (you're already logged in manually)
-- Adjust `RISK_PERCENT`, `MIN_RISK_REWARD`, `NUM_TARGETS_TO_USE` to taste
+- Adjust `RISK_PERCENT` and `MIN_RISK_REWARD` to taste
   (see the note on `RISK_PERCENT` below if you're testing with a small balance)
 
 ### 6. Run
@@ -132,10 +137,10 @@ new message posted in the channel.
   high in `.env.example` for exactly this reason while testing on a small
   demo balance; bring it back down once you're on a realistically-funded
   account or a cent account (smaller effective contract size per lot).
-- **The channel's "profit targets" are a list, not one number.** Only the
-  nearest `NUM_TARGETS_TO_USE` of them are used, split evenly as partial
-  take-profits, all sharing one stop loss. R:R gating uses their average
-  reward.
+- **The channel's "profit targets" are a list, not one number.** The staged
+  plan uses TP1, TP2, and TP3, with small-lot fallbacks when the broker's
+  minimum volume or step prevents a 50/30/20 split. The R:R gate weights
+  rewards by the actual tranche volumes after rounding.
 - **Entry price used for R:R math is the midpoint of the entry zone**, not
   the exact fill price you'll get, since this places a market order
   immediately rather than waiting for the zone.

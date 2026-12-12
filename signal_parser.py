@@ -13,6 +13,7 @@ The channel format is based on:
 It also tolerates ASCII TP labels, entry zones, and STOP LOSS labels.
 """
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import List, Optional
 
@@ -36,7 +37,7 @@ class Signal:
 
 
 def _normalize(text: str) -> str:
-    return text.translate(_SUPERSCRIPT_MAP)
+    return unicodedata.normalize("NFKC", text).translate(_SUPERSCRIPT_MAP)
 
 
 def _is_update(text: str) -> bool:

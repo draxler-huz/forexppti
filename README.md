@@ -66,6 +66,33 @@ Every decision — parsed, accepted, rejected, and why — is written to
 
 None of these replace actually watching `bot.log`, especially early on.
 
+## Telegram trade alerts (optional)
+
+If you don't want to stare at `bot.log` all day, the bot can message you on
+Telegram at two moments: when TP1 is hit (and the stop moves to breakeven),
+and when the final target is hit and management finishes for that trade. It
+reuses the same Telegram account/session the bot already logs in with to
+read signals - no second bot or login required.
+
+1. Create a private Telegram channel or group (e.g. "My Bot Alerts").
+2. Add the Telegram account the bot logs in as (the one tied to
+   `TELEGRAM_PHONE`) as an **admin** of that chat, so it's allowed to post.
+3. Find that chat's numeric ID - a quick way is messaging
+   `@username_to_id_bot`. It looks like `-1001234567890`.
+4. Set `TELEGRAM_ALERT_CHAT=-1001234567890` in your `.env`.
+5. Run `main.py` - if it's configured, you'll immediately get a
+   "Bot connected" confirmation message in that chat (a free, repeatable
+   test every time the bot starts, so you don't need to add and remove any
+   temporary test code).
+
+Leave `TELEGRAM_ALERT_CHAT` blank (the default) to disable this entirely - no
+extra messages are sent anywhere.
+
+A failed alert (chat ID wrong, account not an admin there, a brief network
+hiccup) is logged to `bot.log` and never interrupts real trade management -
+your stop loss and take profits are enforced by the broker either way,
+whether or not the notification itself succeeds.
+
 ## Requirements
 
 - **Windows**, because the `MetaTrader5` package only works there.

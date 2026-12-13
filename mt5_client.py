@@ -353,7 +353,23 @@ class Mt5Client:
                 )
         return True
 
-    async def manage_trade_async(self, plan: TradePlan) -> None:
+    async def manage_trade_async(self, plan: TradePlan, on_event=None) -> None:
+        """
+        on_event, if given, is an async callable: await on_event(message_str).
+        Called at each management milestone (TP1 hit + breakeven, final
+        target hit) so the caller can relay it somewhere (e.g. a Telegram
+        alert) without this class needing to know anything about Telegram.
+        Any exception from on_event is logged and swallowed - a notification
+        failure must never stop real trade management.
+        """
+        async def notify(message: str) -> None:
+            if on_event is None:
+                return
+            try:
+                await on_event(message)
+            except Exception:
+                log.exception("on_event callback failed for a trade management notification")
+
         if len(plan.parcels) <= 1:
             return
 
@@ -366,6 +382,13 @@ class Mt5Client:
         ):
             return
 
+        await notify(
+            f"✅ TP1 HIT on {plan.instrument}!\n"
+            f"Closed {first_tranche.volume:.2f} lots at {first_tranche.take_profit:.3f}\n"
+            f"Stop loss moved to breakeven ({plan.entry:.3f})\n"
+            f"Bot is now managing the runner."
+        )
+
         second_tranche = next(
             (
                 parcel for parcel in plan.parcels[1:]
@@ -374,9 +397,14 @@ class Mt5Client:
             None,
         )
         if plan.trail_trigger is not None:
-            await self._manage_target(
+            reached = await self._manage_target(
                 plan,
                 plan.trail_trigger,
                 second_tranche.volume if second_tranche else None,
                 plan.trail_stop,
             )
+            if reached:
+                await notify(
+                    f"\U0001f3c1 Target hit on {plan.instrument} at {plan.trail_trigger:.3f}. "
+                    f"Trade management complete."
+                )

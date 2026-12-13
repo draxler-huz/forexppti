@@ -86,6 +86,13 @@ PAUSE_FILE = _get("PAUSE_FILE", "PAUSE")
 # their own SL/TP still governs them.
 MAX_DAILY_LOSS_PERCENT = float(_get("MAX_DAILY_LOSS_PERCENT", "40.0"))
 
+# Optional: a Telegram chat/channel ID (e.g. "-1001234567890") to receive
+# trade alerts (TP1 hit, stop moved to breakeven, final target hit) using the
+# SAME logged-in Telegram account the bot already uses to read signals - it
+# just also needs to be an admin/member of this chat so it's allowed to post
+# there. Leave blank to disable alerts entirely (default).
+TELEGRAM_ALERT_CHAT = _get("TELEGRAM_ALERT_CHAT", "") or None
+
 # When true, the bot does everything (reads Telegram, parses, sizes the
 # trade) but logs the order it WOULD place instead of calling MT5's
 # order_send. Use this to safely exercise the full pipeline, including

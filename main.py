@@ -18,6 +18,7 @@ from datetime import datetime
 
 import config
 from mt5_client import Mt5Client
+from notifier import send_alert
 from risk_manager import evaluate_signal, is_price_valid, is_signal_fresh
 from signal_parser import Signal, parse_signal
 from telegram_listener import build_client, run_listener
@@ -261,7 +262,7 @@ async def _process_signal(signal: Signal) -> None:
         return
 
     log.info("Managed trade opened: %s", response)
-    task = asyncio.create_task(mt5_client.manage_trade_async(plan))
+    task = asyncio.create_task(mt5_client.manage_trade_async(plan, on_event=_send_alert))
     _management_tasks[plan.instrument] = task
 
     def finish_management(completed_task):
@@ -280,10 +281,26 @@ async def _process_signal(signal: Signal) -> None:
     task.add_done_callback(finish_management)
 
 
+_telegram_client = None  # set in main() once the client is connected
+
+
+async def _send_alert(message: str) -> None:
+    """Relays a trade-management milestone to TELEGRAM_ALERT_CHAT, if configured."""
+    if _telegram_client is not None:
+        await send_alert(_telegram_client, message)
+
+
 async def main():
+    global _telegram_client
     client = build_client()
     try:
         async with client:
+            _telegram_client = client
+            if config.TELEGRAM_ALERT_CHAT:
+                await _send_alert(
+                    "\U0001f9ea Bot connected. You'll get a message here when TP1 is hit "
+                    "on an open trade."
+                )
             await run_listener(client, handle_message)
     finally:
         for task in list(_management_tasks.values()):

@@ -191,11 +191,23 @@ async def _process_signal(signal: Signal) -> None:
             log.info("  trace: %s", line)
         return
 
+    # Approximate profit if every tranche hits its target, in dollars - same
+    # math as risk_amount, just on the reward side instead of the risk side.
+    # "Approximate" because the final tranche's TP is also where the trailing
+    # stop will have moved the earlier tranches to by the time price gets
+    # there in live management, so this is the simple/static estimate, not a
+    # guarantee of what the trade will actually realize.
+    tranche_profits = [
+        parcel.volume * constraints.contract_size * abs(parcel.take_profit - plan.entry)
+        for parcel in plan.parcels
+    ]
+    total_target_profit = sum(tranche_profits)
+
     for line in trace:
         log.info("  trace: %s", line)
     log.info(
         "Signal ACCEPTED: %s %s volume=%.2f lots entry~%.3f sl=%.3f "
-        "weighted_R:R=%.2f risk=$%.2f tranches=%s final_tp=%.3f",
+        "weighted_R:R=%.2f risk=$%.2f target_profit=$%.2f tranches=%s final_tp=%.3f",
         plan.direction.upper(),
         plan.instrument,
         plan.total_volume,
@@ -203,19 +215,22 @@ async def _process_signal(signal: Signal) -> None:
         plan.stop_loss,
         plan.risk_reward,
         plan.risk_amount,
+        total_target_profit,
         [(p.volume, p.take_profit) for p in plan.parcels],
         plan.final_take_profit,
     )
 
     if config.DRY_RUN:
-        for i, parcel in enumerate(plan.parcels, start=1):
+        for i, (parcel, profit) in enumerate(zip(plan.parcels, tranche_profits), start=1):
             log.info(
-                "[DRY RUN] Tranche %d/%d: %.2f lots at TP %.3f",
+                "[DRY RUN] Tranche %d/%d: %.2f lots at TP %.3f (~$%.2f if hit)",
                 i,
                 len(plan.parcels),
                 parcel.volume,
                 parcel.take_profit,
+                profit,
             )
+        log.info("[DRY RUN] Total approximate target profit if all tranches hit: $%.2f", total_target_profit)
         return
 
     try:

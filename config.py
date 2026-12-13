@@ -52,6 +52,9 @@ PRICE_DEVIATION_POINTS = int(_get("PRICE_DEVIATION_POINTS", "50"))
 MIN_RISK_REWARD = float(_get("MIN_RISK_REWARD", "0.8"))
 RISK_PERCENT = float(_get("RISK_PERCENT", "1.0"))
 MAX_STOP_DISTANCE_POINTS = float(_get("MAX_STOP_DISTANCE_POINTS", "15.0"))
+TRAIL_DISTANCE_POINTS = float(_get("TRAIL_DISTANCE_POINTS", "2.0"))
+if TRAIL_DISTANCE_POINTS <= 0:
+    raise ValueError("TRAIL_DISTANCE_POINTS must be greater than zero.")
 
 # On a small account, the broker's minimum lot can force more risk than
 # RISK_PERCENT intends (e.g. the ideal size rounds to 0.003 lots but the
@@ -63,6 +66,7 @@ MAX_STOP_DISTANCE_POINTS = float(_get("MAX_STOP_DISTANCE_POINTS", "15.0"))
 MIN_LOT_RISK_MULTIPLE = float(_get("MIN_LOT_RISK_MULTIPLE", "0.0"))
 
 LOG_FILE = _get("LOG_FILE", "bot.log")
+STATE_DB_PATH = _get("STATE_DB_PATH", "bot_state.db")
 
 # A signal older than this (from when it was posted to when the bot sees it)
 # is skipped rather than traded - guards against acting on a message replayed
@@ -74,10 +78,9 @@ MAX_SIGNAL_AGE_MINUTES = int(_get("MAX_SIGNAL_AGE_MINUTES", "3"))
 # 0.5 points represents half a displayed gold price point in this bot.
 ENTRY_TOLERANCE_POINTS = float(_get("ENTRY_TOLERANCE_POINTS", "0.5"))
 
-# Kill switch: while a file with this name exists (in the project folder),
-# every incoming signal is skipped without being parsed or traded. Create an
-# empty file with this name to pause instantly; delete it to resume. Checked
-# fresh on every message, so there's no restart needed either way.
+# Kill switch: while this file exists in the project folder, new signal
+# entries are skipped. Existing positions and matched TP/cancellation
+# updates continue to be managed. Create the file to pause; delete to resume.
 PAUSE_FILE = _get("PAUSE_FILE", "PAUSE")
 
 # Circuit breaker: once today's realized losses (from MT5's own deal history,

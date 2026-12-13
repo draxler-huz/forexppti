@@ -12,6 +12,7 @@ The channel format is based on:
 
 It also tolerates ASCII TP labels, entry zones, and STOP LOSS labels.
 """
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -19,6 +20,9 @@ from typing import List, Optional
 
 NUMBER = r"\d{1,6}(?:\.\d+)?"
 _SUPERSCRIPT_MAP = str.maketrans("¹²³⁴⁵⁶⁷⁸⁹⁰", "1234567890")
+_SL_TYPO_THRESHOLD = 25.0
+_ASSUMED_SL_DISTANCE = 6.0
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -42,12 +46,45 @@ def _normalize(text: str) -> str:
 
 def _is_update(text: str) -> bool:
     """Reject TP-hit and completed-result messages before signal parsing."""
+    if parse_cancellation(text):
+        return True
     normalized = _normalize(text).upper()
     if re.search(r"\bTP\s*\d?\s*HIT\b", normalized):
         return True
     if "ALL" in normalized and "TP" in normalized and "HIT" in normalized:
         return True
     return False
+
+
+def parse_tp_update(text: str) -> Optional[int]:
+    """Return the reported TP number, or 99 for an all-targets update."""
+    if not text:
+        return None
+
+    normalized = _normalize(text).upper()
+    if re.search(r"\bALL\s+TPS?\s+HITS?\b", normalized):
+        return 99
+
+    match = re.search(r"\bTP\s*(\d+)\s*HIT\b", normalized)
+    return int(match.group(1)) if match else None
+
+
+def parse_cancellation(text: str) -> bool:
+    """Return whether a message explicitly indicates a signal cancellation."""
+    if not text:
+        return False
+
+    normalized = _normalize(text).upper()
+    phrases = (
+        r"\bCANCEL(?:LED|ED)?\b",
+        r"\bIGNORE\s+THIS\b",
+        r"\bSKIP\s+THIS\b",
+        r"\bINVALID\s+SETUP\b",
+        r"\bCLOSE\s+MANUALLY\b",
+        r"\bCLOSE\s+NOW\b",
+        r"\bABORT\b",
+    )
+    return any(re.search(phrase, normalized) for phrase in phrases)
 
 
 def _find_direction(text: str) -> Optional[str]:
@@ -147,6 +184,33 @@ def parse_signal(text: str, signal_keyword: str, broker_symbol: str) -> Optional
         and targets
     ):
         return None
+
+    entry_mid = (entry_low + entry_high) / 2
+    wrong_side_sl = (
+        direction == "sell" and stop_loss <= entry_mid
+    ) or (
+        direction == "buy" and stop_loss >= entry_mid
+    )
+    if wrong_side_sl:
+        return None
+
+    original_stop_loss = stop_loss
+    if abs(entry_mid - stop_loss) > _SL_TYPO_THRESHOLD:
+        stop_loss = (
+            entry_mid + _ASSUMED_SL_DISTANCE
+            if direction == "sell"
+            else entry_mid - _ASSUMED_SL_DISTANCE
+        )
+        log.warning(
+            "Signal stop loss %.3f is more than %.1f points from entry %.3f; "
+            "correcting to assumed %.1f-point stop %.3f",
+            original_stop_loss,
+            _SL_TYPO_THRESHOLD,
+            entry_mid,
+            _ASSUMED_SL_DISTANCE,
+            stop_loss,
+        )
+
     if not _validate(direction, entry_low, entry_high, stop_loss, targets):
         return None
 

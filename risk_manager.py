@@ -8,6 +8,8 @@ from typing import List
 
 from signal_parser import Signal
 
+MAX_RISK_PERCENT = 5.0
+
 
 @dataclass
 class SymbolConstraints:
@@ -36,6 +38,7 @@ class TradePlan:
     parcels: List[Parcel] = field(default_factory=list)
     trail_trigger: float | None = None
     trail_stop: float | None = None
+    minimum_lot_fallback: bool = False
 
 
 def is_signal_fresh(sent_at: datetime, max_age_minutes: int) -> tuple[bool, float]:
@@ -100,6 +103,37 @@ def _volume_units(volume: float, step: float, rounding: str) -> int:
     )
 
 
+def volume_matches_trade_stage(plan: TradePlan, volume: float, step: float) -> bool:
+    expected = [plan.total_volume]
+    if len(plan.parcels) >= 2:
+        expected.append(plan.total_volume - plan.parcels[0].volume)
+    if len(plan.parcels) >= 3:
+        expected.append(
+            plan.total_volume - plan.parcels[0].volume - plan.parcels[1].volume
+        )
+    return any(abs(volume - planned) <= step / 4 for planned in expected)
+
+
+def calculate_trailing_stop(direction: str, current_price: float, distance: float) -> float:
+    if distance <= 0:
+        raise ValueError("Trailing distance must be greater than zero.")
+    if direction == "buy":
+        return current_price - distance
+    if direction == "sell":
+        return current_price + distance
+    raise ValueError(f"Unsupported trade direction: {direction}")
+
+
+def stop_is_at_or_better_than(direction: str, current_stop: float, target_stop: float) -> bool:
+    if current_stop <= 0:
+        return False
+    if direction == "buy":
+        return current_stop >= target_stop - 1e-5
+    if direction == "sell":
+        return current_stop <= target_stop + 1e-5
+    raise ValueError(f"Unsupported trade direction: {direction}")
+
+
 def evaluate_signal(
     signal: Signal,
     account_balance: float,
@@ -156,7 +190,8 @@ def evaluate_signal(
         note("REJECTED: unrecognized direction")
         return None
 
-    risk_budget = account_balance * (risk_percent / 100.0)
+    effective_risk_percent = min(risk_percent, MAX_RISK_PERCENT)
+    risk_budget = account_balance * (effective_risk_percent / 100.0)
     total_volume_raw = risk_budget / (constraints.contract_size * risk_distance)
     step = Decimal(str(constraints.volume_step))
     minimum_units = max(
@@ -167,21 +202,22 @@ def evaluate_signal(
         constraints.volume_max, constraints.volume_step, ROUND_FLOOR
     )
     total_units = _volume_units(total_volume_raw, constraints.volume_step, ROUND_FLOOR)
+    minimum_lot_fallback = False
     note(f"risk_budget=${risk_budget:.4f} ideal_volume={total_volume_raw:.5f} lots "
          f"-> total_units={total_units} (minimum_units={minimum_units}, "
          f"maximum_units={maximum_units}, volume_step={constraints.volume_step})")
 
     if total_units < minimum_units and min_lot_risk_multiple > 0 and maximum_units >= minimum_units:
-        # Bounded exception: bump to the minimum lot only if the ACTUAL risk
-        # that results stays within the allowed multiple of the configured
-        # risk - otherwise fall through to the normal rejection below.
+        # Bounded exception: bump to the minimum lot only if the actual risk
+        # stays within both the configured multiple and the hard 5% ceiling.
         actual_risk = minimum_units * float(step) * constraints.contract_size * risk_distance
         actual_risk_percent = (actual_risk / account_balance) * 100.0 if account_balance > 0 else float("inf")
-        max_allowed_percent = risk_percent * min_lot_risk_multiple
+        max_allowed_percent = min(risk_percent * min_lot_risk_multiple, MAX_RISK_PERCENT)
         note(f"below minimum lot; min_lot_risk_multiple={min_lot_risk_multiple} would risk "
              f"{actual_risk_percent:.2f}% (cap {max_allowed_percent:.2f}%)")
         if actual_risk_percent <= max_allowed_percent:
             total_units = minimum_units
+            minimum_lot_fallback = True
             note(f"-> bumped to minimum lot: total_units={total_units}")
         else:
             note("-> over the cap, NOT bumped")
@@ -199,20 +235,20 @@ def evaluate_signal(
         # We have 3+ units. Do the standard 50/30/20 split.
         target_indices = [0, 1, 2]
         weights = [0.50, 0.30, 0.20]
-        
+
     elif total_units >= minimum_units * 2 and len(signal.targets) >= 3:
-        # We have exactly 2 units (0.02 lots). 
+        # We have exactly 2 units (0.02 lots).
         # Skip TP1 entirely! Split 50/50 between TP2 and TP3 for better R:R.
         target_indices = [1, 2]
         weights = [0.50, 0.50]
-        
+
     elif total_units >= minimum_units * 2 and len(signal.targets) >= 2:
         # We have 2 units, but the signal only has 2 targets.
         target_indices = [0, 1]
         weights = [0.50, 0.50]
-        
+
     else:
-        # We only have 1 unit (0.01 lots). 
+        # We only have 1 unit (0.01 lots).
         # Skip TP1 and put it all on TP2 for the best chance of passing R:R.
         target_index = 1 if len(signal.targets) > 1 else 0
         target_indices = [target_index]
@@ -236,11 +272,11 @@ def evaluate_signal(
     weighted_reward = sum(
         parcel.volume * abs(parcel.take_profit - entry) for parcel in parcels
     )
-    
+
     # Safety check for division by zero
     if total_volume * risk_distance == 0:
         return None
-        
+
     risk_reward = weighted_reward / (total_volume * risk_distance)
     note(f"parcels={[(p.volume, p.take_profit) for p in parcels]} total_volume={total_volume:.2f} "
          f"weighted_risk_reward={risk_reward:.3f} (min required {min_risk_reward})")
@@ -261,4 +297,5 @@ def evaluate_signal(
         parcels=parcels,
         trail_trigger=signal.targets[1] if len(signal.targets) > 1 else None,
         trail_stop=signal.targets[0] if len(signal.targets) > 1 else None,
+        minimum_lot_fallback=minimum_lot_fallback,
     )

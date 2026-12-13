@@ -27,7 +27,12 @@ async def check_telegram():
         fail("telethon is not installed. Run: pip install -r requirements.txt")
         return False
 
-    client = TelegramClient("telegram_session", config.TELEGRAM_API_ID, config.TELEGRAM_API_HASH)
+    client = TelegramClient(
+        "telegram_session",
+        config.TELEGRAM_API_ID,
+        config.TELEGRAM_API_HASH,
+    )
+    client.session.save_entities = False
     try:
         await client.start(phone=config.TELEGRAM_PHONE)
         ok("Logged in (if this is the first run, you were prompted for a code above)")

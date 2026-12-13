@@ -2,8 +2,11 @@ import unittest
 
 from risk_manager import (
     SymbolConstraints,
+    calculate_trailing_stop,
     evaluate_signal,
     is_price_valid,
+    stop_is_at_or_better_than,
+    volume_matches_trade_stage,
 )
 from signal_parser import Signal
 
@@ -28,6 +31,31 @@ def sell_signal(targets=None):
 
 
 class RiskManagerTests(unittest.TestCase):
+    def test_requested_risk_above_five_percent_is_capped(self):
+        plan = evaluate_signal(
+            sell_signal(),
+            account_balance=6000,
+            min_risk_reward=0.5,
+            risk_percent=10.0,
+            constraints=CONSTRAINTS,
+        )
+        self.assertIsNotNone(plan)
+        self.assertAlmostEqual(plan.risk_amount, 300.0)
+
+    def test_trailing_stop_tracks_both_directions_at_configured_distance(self):
+        self.assertEqual(calculate_trailing_stop("sell", 3725, 2.0), 3727)
+        self.assertEqual(calculate_trailing_stop("buy", 3725, 2.0), 3723)
+
+    def test_trailing_stop_only_tightens_existing_stop(self):
+        self.assertTrue(stop_is_at_or_better_than("sell", 3722, 3725))
+        self.assertFalse(stop_is_at_or_better_than("sell", 3727, 3725))
+        self.assertTrue(stop_is_at_or_better_than("buy", 3728, 3725))
+        self.assertFalse(stop_is_at_or_better_than("buy", 3723, 3725))
+
+    def test_trailing_stop_rejects_nonpositive_distance(self):
+        with self.assertRaises(ValueError):
+            calculate_trailing_stop("buy", 100, 0)
+
     def test_wide_stop_is_rejected(self):
         signal = sell_signal()
         signal.stop_loss = 3591
@@ -40,6 +68,20 @@ class RiskManagerTests(unittest.TestCase):
             max_stop_distance=15.0,
         )
         self.assertIsNone(plan)
+
+    def test_persisted_stage_volume_matching(self):
+        plan = evaluate_signal(
+            sell_signal(),
+            account_balance=6000,
+            min_risk_reward=0.8,
+            risk_percent=1.0,
+            constraints=CONSTRAINTS,
+        )
+        self.assertIsNotNone(plan)
+        self.assertTrue(volume_matches_trade_stage(plan, 0.10, 0.01))
+        self.assertTrue(volume_matches_trade_stage(plan, 0.05, 0.01))
+        self.assertTrue(volume_matches_trade_stage(plan, 0.02, 0.01))
+        self.assertFalse(volume_matches_trade_stage(plan, 0.04, 0.01))
 
     def test_sell_accepts_better_entry_and_rejects_worse_entry(self):
         accepted, entry = is_price_valid(
@@ -140,10 +182,11 @@ class RiskManagerTests(unittest.TestCase):
         # trade-off to clear the R:R bar, not a bug.
         plan = evaluate_signal(
             sell_signal(),
-            account_balance=600,
+            account_balance=300,
             min_risk_reward=0.5,
             risk_percent=1.0,
             constraints=CONSTRAINTS,
+            min_lot_risk_multiple=5.0,
         )
 
         self.assertIsNotNone(plan)

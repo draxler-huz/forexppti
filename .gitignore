@@ -4,3 +4,6 @@
 __pycache__/
 *.pyc
 bot.log
+bot_state.db
+bot_state.db-shm
+bot_state.db-wal

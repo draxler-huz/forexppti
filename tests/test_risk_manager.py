@@ -146,7 +146,7 @@ class RiskManagerTests(unittest.TestCase):
     def test_single_minimum_lot_falls_back_to_tp1(self):
         plan = evaluate_signal(
             sell_signal(),
-            account_balance=600,
+            account_balance=300,
             min_risk_reward=0.5,
             risk_percent=1.0,
             constraints=CONSTRAINTS,
@@ -158,6 +158,30 @@ class RiskManagerTests(unittest.TestCase):
             [(0.01, 3572)],
         )
         self.assertEqual(plan.final_take_profit, 3572)
+        self.assertTrue(plan.minimum_lot_fallback)
+        self.assertAlmostEqual(plan.risk_amount / 300, 0.02)
+
+    def test_minimum_lot_is_rejected_if_over_five_percent_risk_cap(self):
+        plan = evaluate_signal(
+            sell_signal(),
+            account_balance=100,
+            min_risk_reward=0.5,
+            risk_percent=1.0,
+            constraints=CONSTRAINTS,
+        )
+        self.assertIsNone(plan)
+
+    def test_requested_risk_above_five_percent_is_capped(self):
+        plan = evaluate_signal(
+            sell_signal(),
+            account_balance=6000,
+            min_risk_reward=0.5,
+            risk_percent=10.0,
+            constraints=CONSTRAINTS,
+        )
+        self.assertIsNotNone(plan)
+        self.assertAlmostEqual(plan.risk_amount, 300.0)
+        self.assertAlmostEqual(plan.risk_amount / 6000, 0.05)
 
     def test_buy_signal_uses_same_staged_allocation(self):
         signal = Signal(

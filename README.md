@@ -27,7 +27,9 @@ Telegram channel  -->  signal_parser.py  -->  risk_manager.py  -->  mt5_client.p
    the `MIN_RISK_REWARD` gate to the tranche-weighted reward, after lot-step
    rounding, and rejects stop distances above
    `MAX_STOP_DISTANCE_POINTS`. For small positions it falls back to TP1 plus a TP3 runner, or
-   TP1 only when the broker's minimum lot prevents a split.
+   TP1 only when the broker's minimum lot prevents a split. If calculated
+   volume is below the broker minimum, it uses the minimum lot only when the
+   resulting stop-loss risk is within the hard 5% account-risk cap.
 4. `mt5_client.py` places one market order with the original stop and final
    take-profit. While the bot is running, it closes each tranche at its
    target, moves the remaining stop to breakeven at TP1, then trails it to
@@ -93,7 +95,7 @@ is discarded after five minutes. These actions run even while `PAUSE` is set.
 | Setting | Default | Behavior |
 |---|---:|---|
 | `DRY_RUN` | `true` | Parses and sizes signals without sending orders. |
-| `RISK_PERCENT` | `1.0` | Account balance risk budget across the full position. The example `.env` uses `10.0` for small-demo testing only. |
+| `RISK_PERCENT` | `1.0` | Requested account risk budget; sizing is always capped at 5%. The example `.env` requests `5.0`. |
 | `MIN_RISK_REWARD` | `0.8` | Minimum tranche-weighted reward/risk ratio. |
 | `MAX_STOP_DISTANCE_POINTS` | `15.0` | Rejects signals with wider stops. |
 | `MAX_SIGNAL_AGE_MINUTES` | `3` | Rejects stale signal messages. |
@@ -113,9 +115,11 @@ is discarded after five minutes. These actions run even while `PAUSE` is set.
 bot uses the account already logged into MT5. `MT5_TERMINAL_PATH` is optional
 and is only needed when MT5 cannot locate the terminal automatically.
 
-`RISK_PERCENT` in `.env.example` is deliberately high for small demo accounts
-to make minimum-lot sizing possible; do not use that example value on a live
-account.
+`RISK_PERCENT` is a requested risk target, not permission to exceed the hard
+5% cap. If the broker minimum lot would risk more than 5% at the signal's
+stop-loss distance, the signal is rejected. Minimum-lot fallback can exceed
+the requested target, so test sizing with a demo account and review the
+logged effective risk percentage.
 
 Every decision — parsed, accepted, rejected, and why — is written to
 `bot.log` as well as the console.
@@ -207,19 +211,18 @@ new message posted in the channel.
   live from MT5 (`symbol_info().trade_contract_size`) rather than an
   assumption — this was wrong for MT5/lot-based brokers in an earlier
   version of this bot and is why the rewrite was necessary for Exness.
-- **Lot sizes round down, never up**, to the symbol's `volume_step`. If
-  your risk amount is too small to reach even the minimum lot
-  (`volume_min`), that parcel — or the whole signal — is correctly
-  skipped rather than over-risking.
-- **Small balances on a Standard-lot symbol (like gold) often can't size
-  at all at normal risk percentages.** Standard gold contracts risk about
+- **Lot sizes normally round down** to the symbol's `volume_step`. If that
+  makes the total size smaller than `volume_min`, the bot may use the
+  minimum valid lot, but only if the resulting stop-loss risk is no more
+  than 5% of account balance. Otherwise it rejects the signal. Thus actual
+  risk may exceed `RISK_PERCENT`, but never the hard 5% cap.
+- **Small balances on a Standard-lot symbol (like gold) may not support
+  even the minimum lot within the 5% risk cap.** Standard gold contracts risk about
   $1 per $1 of price movement per 0.01 lot, so a typical ~$10-20 stop needs
   $10-20 of risk just to place the smallest possible trade. On a $150
-  balance that means 1% risk ($1.50) will reject almost every signal - not
-  a bug, just real position-sizing math. `RISK_PERCENT` is set deliberately
-  high in `.env.example` for exactly this reason while testing on a small
-  demo balance; bring it back down once you're on a realistically-funded
-  account or a cent account (smaller effective contract size per lot).
+  balance the minimum lot may exceed the cap, so the bot will reject the
+  signal - not a bug, just position-sizing math. Use a demo or cent account
+  with suitable contract sizing rather than raising the cap.
 - **The channel's "profit targets" are a list, not one number.** The staged
   plan uses TP1, TP2, and TP3, with small-lot fallbacks when the broker's
   minimum volume or step prevents a 50/30/20 split. The R:R gate weights

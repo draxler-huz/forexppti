@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 import config
 from mt5_client import Mt5Client
 from risk_manager import (
+    MAX_RISK_PERCENT,
     evaluate_signal,
     is_price_valid,
     is_signal_fresh,
@@ -40,6 +41,7 @@ logging.basicConfig(
     handlers=[logging.FileHandler(config.LOG_FILE), logging.StreamHandler()],
 )
 log = logging.getLogger("main")
+log.info("Per-trade risk is hard-capped at %.1f%% of account balance.", MAX_RISK_PERCENT)
 
 mt5_client = Mt5Client()
 _trade_lock = asyncio.Lock()
@@ -270,12 +272,23 @@ async def _process_signal(signal: Signal, message_id: int) -> None:
 
     if plan is None:
         log.info(
-            "Signal REJECTED (weighted R:R below %.2f, malformed levels, or position "
-            "too small for the symbol's minimum lot step). balance=%.2f",
+            "Signal REJECTED (weighted R:R below %.2f, malformed levels, "
+            "minimum lot exceeds the %.1f%% risk cap, or broker volume limit). "
+            "balance=%.2f",
             config.MIN_RISK_REWARD,
+            MAX_RISK_PERCENT,
             balance,
         )
         return
+
+    if plan.minimum_lot_fallback:
+        log.warning(
+            "Minimum-lot fallback: calculated size was below broker minimum; "
+            "using %.2f lots at %.2f%% account risk (hard cap %.1f%%).",
+            plan.total_volume,
+            100 * plan.risk_amount / balance if balance > 0 else 0,
+            MAX_RISK_PERCENT,
+        )
 
     log.info(
         "Signal ACCEPTED: %s %s volume=%.2f lots entry~%.3f sl=%.3f "

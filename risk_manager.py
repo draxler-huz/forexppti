@@ -8,6 +8,8 @@ from typing import List
 
 from signal_parser import Signal
 
+MAX_RISK_PERCENT = 5.0
+
 
 @dataclass
 class SymbolConstraints:
@@ -36,6 +38,7 @@ class TradePlan:
     parcels: List[Parcel] = field(default_factory=list)
     trail_trigger: float | None = None
     trail_stop: float | None = None
+    minimum_lot_fallback: bool = False
 
 
 def is_signal_fresh(sent_at: datetime, max_age_minutes: int) -> tuple[bool, float]:
@@ -138,7 +141,8 @@ def evaluate_signal(
     else:
         return None
 
-    risk_budget = account_balance * (risk_percent / 100.0)
+    effective_risk_percent = min(risk_percent, MAX_RISK_PERCENT)
+    risk_budget = account_balance * (effective_risk_percent / 100.0)
     total_volume_raw = risk_budget / (constraints.contract_size * risk_distance)
     step = Decimal(str(constraints.volume_step))
     minimum_units = max(
@@ -149,11 +153,18 @@ def evaluate_signal(
         constraints.volume_max, constraints.volume_step, ROUND_FLOOR
     )
     total_units = _volume_units(total_volume_raw, constraints.volume_step, ROUND_FLOOR)
-    if (
-        total_units < minimum_units
-        or maximum_units < minimum_units
-        or total_units > maximum_units
-    ):
+    minimum_lot_fallback = total_units < minimum_units
+    if maximum_units < minimum_units or total_units > maximum_units:
+        return None
+    if minimum_lot_fallback:
+        minimum_volume = float(step * minimum_units)
+        minimum_lot_risk = minimum_volume * constraints.contract_size * risk_distance
+        max_allowed_risk = account_balance * (MAX_RISK_PERCENT / 100.0)
+        if minimum_lot_risk > max_allowed_risk + 1e-12:
+            return None
+        total_units = minimum_units
+
+    if total_units <= 0:
         return None
 
     if total_units >= minimum_units * 3 and len(signal.targets) >= 3:
@@ -197,4 +208,5 @@ def evaluate_signal(
         parcels=parcels,
         trail_trigger=signal.targets[1] if len(signal.targets) > 1 else None,
         trail_stop=signal.targets[0] if len(signal.targets) > 1 else None,
+        minimum_lot_fallback=minimum_lot_fallback,
     )

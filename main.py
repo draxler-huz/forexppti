@@ -12,6 +12,7 @@ Requires: the Exness MT5 terminal open and logged in on this same Windows PC.
 import asyncio
 import logging
 import os
+import sys
 from collections import OrderedDict
 from datetime import datetime
 
@@ -21,10 +22,28 @@ from risk_manager import evaluate_signal, is_price_valid, is_signal_fresh
 from signal_parser import Signal, parse_signal
 from telegram_listener import build_client, run_listener
 
+# The dashboard log lines below use emoji and box-drawing characters. On
+# Windows, the console's default encoding is often cp1252 (not UTF-8), which
+# can't represent those characters - without this, every dashboard line
+# raises a UnicodeEncodeError inside the logging module itself (visible as
+# "--- Logging error ---" spam in the terminal), even though the same line
+# still writes correctly to bot.log. reconfigure() (Python 3.7+) switches the
+# console to UTF-8, and errors="replace" means even a console that still
+# can't display a character just substitutes it with "?" instead of crashing
+# the log call.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass  # best-effort only; fall back to default console encoding
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    handlers=[logging.FileHandler(config.LOG_FILE), logging.StreamHandler()],
+    handlers=[
+        logging.FileHandler(config.LOG_FILE, encoding="utf-8"),
+        logging.StreamHandler(),
+    ],
 )
 log = logging.getLogger("main")
 

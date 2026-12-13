@@ -3,9 +3,9 @@
 Watches a Telegram channel you follow for trade signals, parses them,
 checks the risk:reward ratio, and — if it clears your bar — automatically
 places the trade on your Exness MT5 account. **Run this against your demo
-account first.** Nothing about the code tells it which account to use —
-that's entirely decided by which account is logged into your MT5 terminal
-when you run it.
+account first.** By default it uses the account already logged into MT5;
+setting `MT5_LOGIN`, `MT5_PASSWORD`, and `MT5_SERVER` makes the client log
+into the configured account instead.
 
 ## How it works
 
@@ -17,7 +17,8 @@ Telegram channel  -->  signal_parser.py  -->  risk_manager.py  -->  mt5_client.p
 1. `telegram_listener.py` logs into **your own Telegram account** (not a
    bot) and watches the channel for new messages. A bot token can't read a
    channel you don't administer, so this uses Telethon with your personal
-   API credentials instead — it only ever reads, never posts.
+   API credentials instead — it only ever reads, never posts. It also
+   listens for deletion events reported for that channel.
 2. `signal_parser.py` extracts instrument, direction (buy/sell), entry,
    Unicode or ASCII TP labels, and stop loss from the channel message.
    TP-hit updates are parsed separately from new signals.
@@ -48,17 +49,73 @@ Telegram channel  -->  signal_parser.py  -->  risk_manager.py  -->  mt5_client.p
    linked to an active tracked signal can cancel a trade; cancellation
    actions also run while the new-entry `PAUSE` switch is set.
 
-The bot manages one open position per configured symbol. Keep it running for
-partial closes and stop adjustments; the broker-side initial stop and final
-TP remain attached to the position if the process disconnects.
+## State persistence and update rules
 
-Active plans and their management stage are stored in `bot_state.db` before
-an order is sent. On startup and after MT5 reconnects, the manager reconciles
-the database with live positions and infers completed partials from broker
-volume and stop-loss values. Unmatched bot positions are reported and left
-with their existing broker SL/TP rather than guessed at or modified. Trade
-state is bound to the MT5 account login/server; switching accounts pauses
-management and requires manual review.
+Before sending an MT5 order, the bot stores a pending trade plan and the
+original Telegram signal message ID in the SQLite database (`STATE_DB_PATH`,
+default `bot_state.db`). After the order is sent, the record is bound to the
+broker position ticket. The broker order is tagged with the bot's magic
+number and a short trade ID in its comment so the manager can match positions
+if the process exits before saving the ticket.
+
+The manager reconciles SQLite state with broker positions at startup and
+every second, retrying after MT5 errors. Broker position volume and stop-loss
+values are used to recover the completed stage; MT5 remains authoritative.
+Dry-run mode does not create persisted trade records. Positions that cannot be
+matched or whose volume does not fit the saved plan are reported for manual
+review and are not automatically modified. State is tied to the MT5 login
+and server; switching accounts also requires manual review. If the process
+disconnects, the broker-side initial stop and final TP remain attached, but
+the bot must be running to perform partial closes, trailing, and Telegram
+update handling.
+
+TP and cancellation messages must be replies to the **original signal
+message**, not another update. TP1 and TP2 reports force the matching
+management step without waiting for the local MT5 price to reach the target;
+TP3-or-later and "ALL TP HIT" close all remaining volume. This trusts the
+channel's feed, which may differ from the broker's, and market execution can
+therefore occur at a worse price than the reported target. Out-of-order
+TP1/TP2 updates are ignored.
+
+Cancellation replies match phrases such as `CANCEL`, `CANCELLED`,
+`CANCELED`, `IGNORE THIS`, `SKIP THIS`, `INVALID SETUP`, `CLOSE MANUALLY`,
+`CLOSE NOW`, and `ABORT`. A matching cancellation queues a full close;
+unrelated messages and cancellations without a reply target do nothing.
+Deleting a tracked original signal also queues a close when Telegram
+delivers a `MessageDeleted` event to the listener. If a cancellation arrives
+while an order is pending, the manager closes the position if it appears;
+it closes only a position it can match safely. An unmatched ambiguous
+position goes to manual review; a pending record with no matching position
+is discarded after five minutes. These actions run even while `PAUSE` is set.
+
+## Configuration reference
+
+| Setting | Default | Behavior |
+|---|---:|---|
+| `DRY_RUN` | `true` | Parses and sizes signals without sending orders. |
+| `RISK_PERCENT` | `1.0` | Account balance risk budget across the full position. The example `.env` uses `10.0` for small-demo testing only. |
+| `MIN_RISK_REWARD` | `0.8` | Minimum tranche-weighted reward/risk ratio. |
+| `MAX_STOP_DISTANCE_POINTS` | `15.0` | Rejects signals with wider stops. |
+| `MAX_SIGNAL_AGE_MINUTES` | `3` | Rejects stale signal messages. |
+| `ENTRY_TOLERANCE_POINTS` | `0.5` | Maximum adverse price movement allowed before entry. |
+| `MAX_DAILY_LOSS_PERCENT` | `40.0` | Stops new entries after the daily realized-loss limit. |
+| `STATE_DB_PATH` | `bot_state.db` | SQLite file used for trade state. |
+| `PAUSE_FILE` | `PAUSE` | Existing file blocks new entries, not open-position management. |
+| `LOG_FILE` | `bot.log` | File receiving bot logs (console output is also enabled). |
+| `MAGIC_NUMBER` | `26121201` | Stable identifier used to find this bot's MT5 positions. |
+| `PRICE_DEVIATION_POINTS` | `50` | Maximum price deviation for market orders. |
+| `MT5_SYMBOL` | `XAUUSDm` | Exact broker symbol to trade. |
+| `SIGNAL_KEYWORD` | `XAUUSD` | Plain-text instrument label expected in channel signals. |
+
+`TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_PHONE`, and
+`TELEGRAM_CHANNEL` are required. `MT5_LOGIN`, `MT5_PASSWORD`, and
+`MT5_SERVER` are optional but must be configured together; if left blank, the
+bot uses the account already logged into MT5. `MT5_TERMINAL_PATH` is optional
+and is only needed when MT5 cannot locate the terminal automatically.
+
+`RISK_PERCENT` in `.env.example` is deliberately high for small demo accounts
+to make minimum-lot sizing possible; do not use that example value on a live
+account.
 
 Every decision — parsed, accepted, rejected, and why — is written to
 `bot.log` as well as the console.
@@ -96,7 +153,7 @@ None of these replace actually watching `bot.log`, especially early on.
 - The **Exness MT5 terminal installed, open, and logged in** on the same
   PC the whole time the bot runs — it connects to the terminal directly,
   not over the internet to Exness.
-- Python 3.9+.
+- Python 3.10+.
 
 ## Setup
 
@@ -128,7 +185,8 @@ Edit `.env` and fill in:
 - `TELEGRAM_CHANNEL` — the channel's @username (or numeric ID if it has none)
 - `MT5_SYMBOL` — the exact symbol from step 4 (e.g. `XAUUSDm`)
 - `SIGNAL_KEYWORD` — leave as `XAUUSD` unless the channel writes it differently
-- Leave `MT5_LOGIN`/`MT5_PASSWORD`/`MT5_SERVER` blank (you're already logged in manually)
+- Leave `MT5_LOGIN`/`MT5_PASSWORD`/`MT5_SERVER` blank to use the account
+  already logged in, or set all three to log in explicitly.
 - Adjust `RISK_PERCENT` and `MIN_RISK_REWARD` to taste
   (see the note on `RISK_PERCENT` below if you're testing with a small balance)
 

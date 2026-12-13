@@ -66,10 +66,9 @@ MAX_SIGNAL_AGE_MINUTES = int(_get("MAX_SIGNAL_AGE_MINUTES", "3"))
 # 0.5 points represents half a displayed gold price point in this bot.
 ENTRY_TOLERANCE_POINTS = float(_get("ENTRY_TOLERANCE_POINTS", "0.5"))
 
-# Kill switch: while a file with this name exists (in the project folder),
-# every incoming signal is skipped without being parsed or traded. Create an
-# empty file with this name to pause instantly; delete it to resume. Checked
-# fresh on every message, so there's no restart needed either way.
+# Kill switch: while this file exists in the project folder, new signal
+# entries are skipped. Existing positions and matched TP/cancellation
+# updates continue to be managed. Create the file to pause; delete to resume.
 PAUSE_FILE = _get("PAUSE_FILE", "PAUSE")
 
 # Circuit breaker: once today's realized losses (from MT5's own deal history,

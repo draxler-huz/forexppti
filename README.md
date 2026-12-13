@@ -18,7 +18,10 @@ Telegram channel  -->  signal_parser.py  -->  risk_manager.py  -->  mt5_client.p
    bot) and watches the channel for new messages. A bot token can't read a
    channel you don't administer, so this uses Telethon with your personal
    API credentials instead — it only ever reads, never posts. It also
-   listens for deletion events reported for that channel.
+   listens for deletion events reported for that channel. Entity caching is
+   disabled for both the bot and setup-check clients to limit future growth
+   of the Telethon session database; this does not shrink an existing session
+   file.
 2. `signal_parser.py` extracts instrument, direction (buy/sell), entry,
    Unicode or ASCII TP labels, and stop loss from the channel message.
    TP-hit updates are parsed separately from new signals.

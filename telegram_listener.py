@@ -19,7 +19,13 @@ SESSION_NAME = "telegram_session"
 
 
 def build_client() -> TelegramClient:
-    return TelegramClient(SESSION_NAME, config.TELEGRAM_API_ID, config.TELEGRAM_API_HASH)
+    client = TelegramClient(
+        SESSION_NAME,
+        config.TELEGRAM_API_ID,
+        config.TELEGRAM_API_HASH,
+    )
+    client.session.save_entities = False
+    return client
 
 
 async def run_listener(client: TelegramClient, on_message, on_deleted_message=None):

@@ -163,6 +163,16 @@ async def _process_signal(signal: Signal) -> None:
             )
             return
 
+    log.info(
+        "Symbol constraints for %s: contract_size=%s volume_min=%s volume_max=%s volume_step=%s",
+        config.MT5_SYMBOL,
+        constraints.contract_size,
+        constraints.volume_min,
+        constraints.volume_max,
+        constraints.volume_step,
+    )
+
+    trace: list[str] = []
     plan = evaluate_signal(
         signal,
         account_balance=balance,
@@ -172,17 +182,17 @@ async def _process_signal(signal: Signal) -> None:
         execution_entry=execution_entry,
         max_stop_distance=config.MAX_STOP_DISTANCE_POINTS,
         min_lot_risk_multiple=config.MIN_LOT_RISK_MULTIPLE,
+        trace=trace,
     )
 
     if plan is None:
-        log.info(
-            "Signal REJECTED (weighted R:R below %.2f, malformed levels, or position "
-            "too small for the symbol's minimum lot step). balance=%.2f",
-            config.MIN_RISK_REWARD,
-            balance,
-        )
+        log.info("Signal REJECTED. balance=%.2f", balance)
+        for line in trace:
+            log.info("  trace: %s", line)
         return
 
+    for line in trace:
+        log.info("  trace: %s", line)
     log.info(
         "Signal ACCEPTED: %s %s volume=%.2f lots entry~%.3f sl=%.3f "
         "weighted_R:R=%.2f risk=$%.2f tranches=%s final_tp=%.3f",

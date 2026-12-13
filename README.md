@@ -163,6 +163,37 @@ Every decision — parsed, accepted, rejected, and why — is written to
 
 None of these replace actually watching `bot.log`, especially early on.
 
+## Telegram trade alerts (optional)
+
+If you don't want to stare at `bot.log` all day, the bot can message you on
+Telegram at two moments: when TP1 is hit (and the stop moves to breakeven),
+and when the final target is hit and management finishes for that trade. It
+reuses the same Telegram account/session the bot already logs in with to
+read signals - no second bot or login required.
+
+1. Create a private Telegram channel or group (e.g. "My Bot Alerts").
+2. Add the Telegram account the bot logs in as (the one tied to
+   `TELEGRAM_PHONE`) as a member/**admin** of that chat, so it's allowed to
+   post, and **actually join it with that account** (not just preview it).
+3. Set `TELEGRAM_ALERT_CHAT` to that chat's **@username** if it has one, or
+   its **invite link** (`https://t.me/+...`) otherwise - the same kind of
+   value `TELEGRAM_CHANNEL` above already uses. Avoid a raw numeric ID here:
+   it only resolves for chats this account has fully joined (shows up in its
+   own dialog list), which an invite link or @username doesn't require.
+4. Run `main.py` - if it's configured, you'll immediately get a
+   "Bot connected" confirmation message in that chat (a free, repeatable
+   test every time the bot starts, so you don't need to add and remove any
+   temporary test code).
+
+Leave `TELEGRAM_ALERT_CHAT` blank (the default) to disable this entirely - no
+extra messages are sent anywhere.
+
+A failed alert (chat not resolvable, account not a member/admin there, a
+brief network hiccup) is logged to `bot.log` with a specific reason and never
+interrupts real trade management - your stop loss and take profits are
+enforced by the broker either way, whether or not the notification itself
+succeeds.
+
 ## Requirements
 
 - **Windows**, because the `MetaTrader5` package only works there.
@@ -198,7 +229,12 @@ cp .env.example .env
 ```
 Edit `.env` and fill in:
 - `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_PHONE`
-- `TELEGRAM_CHANNEL` — the channel's @username (or numeric ID if it has none)
+- `TELEGRAM_CHANNEL` — the channel's @username, or its numeric ID if it has
+  no public username (common for private/invite-only channels, or ones with
+  a stylized display name Telethon can't resolve directly). To find the
+  numeric ID: `python list_channels.py` (needs to already be logged in -
+  run `generate_session.py` or `check_setup.py` first) lists every
+  channel/group you're in with the exact value to paste in.
 - `MT5_SYMBOL` — the exact symbol from step 4 (e.g. `XAUUSDm`)
 - `SIGNAL_KEYWORD` — leave as `XAUUSD` unless the channel writes it differently
 - Leave `MT5_LOGIN`/`MT5_PASSWORD`/`MT5_SERVER` blank to use the account
@@ -214,6 +250,16 @@ First run will ask for the Telegram login code sent to your phone (and your
 2FA password if you have one set). After that it's saved in
 `telegram_session.session` and won't ask again.
 
+**Can't receive the SMS/app code?** (e.g. no phone handy, or Telegram's gone
+quiet after a few failed attempts) Use the QR login instead - scan it with
+Telegram on any phone already logged into the account you want the bot to
+use, and it creates the exact same session file, so `main.py` won't prompt
+you again:
+```bash
+pip install qrcode
+python generate_session.py
+```
+
 Leave it running, with the MT5 terminal also open, and it reacts to every
 new message posted in the channel.
 
@@ -223,13 +269,13 @@ new message posted in the channel.
   live from MT5 (`symbol_info().trade_contract_size`) rather than an
   assumption — this was wrong for MT5/lot-based brokers in an earlier
   version of this bot and is why the rewrite was necessary for Exness.
-- **Lot sizes normally round down** to the symbol's `volume_step`. If that
-  makes the total size smaller than `volume_min`, the bot may use the
-  minimum valid lot, but only if the resulting stop-loss risk is no more
-  than 5% of account balance. Otherwise it rejects the signal. Thus actual
-  risk may exceed `RISK_PERCENT`, but never the hard 5% cap.
+- **Lot sizes normally round down** to the symbol's `volume_step`. If a
+  calculated size is below `volume_min`, `MIN_LOT_RISK_MULTIPLE` can permit
+  a minimum-lot fallback only when it stays within both that configured
+  multiple and the hard 5% account-risk cap. The signal is rejected
+  otherwise.
 - **Small balances on a Standard-lot symbol (like gold) may not support
-  even the minimum lot within the 5% risk cap.** Standard gold contracts risk about
+  the minimum lot within the 5% hard cap.** Standard gold contracts risk about
   $1 per $1 of price movement per 0.01 lot, so a typical ~$10-20 stop needs
   $10-20 of risk just to place the smallest possible trade. On a $150
   balance the minimum lot may exceed the cap, so the bot will reject the

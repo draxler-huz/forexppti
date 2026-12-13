@@ -56,6 +56,15 @@ TRAIL_DISTANCE_POINTS = float(_get("TRAIL_DISTANCE_POINTS", "2.0"))
 if TRAIL_DISTANCE_POINTS <= 0:
     raise ValueError("TRAIL_DISTANCE_POINTS must be greater than zero.")
 
+# On a small account, the broker's minimum lot can force more risk than
+# RISK_PERCENT intends (e.g. the ideal size rounds to 0.003 lots but the
+# broker's floor is 0.01). Setting this > 0 allows bumping up to that
+# minimum lot ONLY if doing so wouldn't risk more than this many times
+# RISK_PERCENT of the balance - e.g. 2.0 with RISK_PERCENT=1.0 permits up to
+# 2% actual risk on that one trade, never more, and otherwise the trade is
+# still rejected outright. 0 (default) disables this - no exception at all.
+MIN_LOT_RISK_MULTIPLE = float(_get("MIN_LOT_RISK_MULTIPLE", "0.0"))
+
 LOG_FILE = _get("LOG_FILE", "bot.log")
 STATE_DB_PATH = _get("STATE_DB_PATH", "bot_state.db")
 
@@ -79,6 +88,13 @@ PAUSE_FILE = _get("PAUSE_FILE", "PAUSE")
 # are placed until the next UTC day. Does not affect positions already open -
 # their own SL/TP still governs them.
 MAX_DAILY_LOSS_PERCENT = float(_get("MAX_DAILY_LOSS_PERCENT", "40.0"))
+
+# Optional: a Telegram chat/channel ID (e.g. "-1001234567890") to receive
+# trade alerts (TP1 hit, stop moved to breakeven, final target hit) using the
+# SAME logged-in Telegram account the bot already uses to read signals - it
+# just also needs to be an admin/member of this chat so it's allowed to post
+# there. Leave blank to disable alerts entirely (default).
+TELEGRAM_ALERT_CHAT = _get("TELEGRAM_ALERT_CHAT", "") or None
 
 # When true, the bot does everything (reads Telegram, parses, sizes the
 # trade) but logs the order it WOULD place instead of calling MT5's

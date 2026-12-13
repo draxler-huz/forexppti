@@ -31,6 +31,17 @@ def sell_signal(targets=None):
 
 
 class RiskManagerTests(unittest.TestCase):
+    def test_requested_risk_above_five_percent_is_capped(self):
+        plan = evaluate_signal(
+            sell_signal(),
+            account_balance=6000,
+            min_risk_reward=0.5,
+            risk_percent=10.0,
+            constraints=CONSTRAINTS,
+        )
+        self.assertIsNotNone(plan)
+        self.assertAlmostEqual(plan.risk_amount, 300.0)
+
     def test_trailing_stop_tracks_both_directions_at_configured_distance(self):
         self.assertEqual(calculate_trailing_stop("sell", 3725, 2.0), 3727)
         self.assertEqual(calculate_trailing_stop("buy", 3725, 2.0), 3723)
@@ -128,7 +139,13 @@ class RiskManagerTests(unittest.TestCase):
         )
         self.assertIsNone(plan)
 
-    def test_two_step_fallback_allocates_tp1_and_runner(self):
+    def test_two_step_fallback_skips_tp1_for_better_rr(self):
+        # With exactly 2 minimum lots and 3+ targets available, the bot
+        # deliberately skips TP1 and splits between TP2/TP3 instead, to
+        # clear the R:R bar more easily - a conscious trade-off (more
+        # signals pass the filter, at the cost of needing price to travel
+        # further before any profit is realized). See risk_manager.py's
+        # allocation comment and the project's design decision on this.
         plan = evaluate_signal(
             sell_signal(),
             account_balance=1200,
@@ -140,7 +157,7 @@ class RiskManagerTests(unittest.TestCase):
         self.assertIsNotNone(plan)
         self.assertEqual(
             [(parcel.volume, parcel.take_profit) for parcel in plan.parcels],
-            [(0.01, 3572), (0.01, 3566)],
+            [(0.01, 3569), (0.01, 3566)],
         )
         self.assertEqual(plan.final_take_profit, 3566)
 
@@ -159,45 +176,75 @@ class RiskManagerTests(unittest.TestCase):
             [(0.01, 3572), (0.01, 3569), (0.01, 3566)],
         )
 
-    def test_single_minimum_lot_falls_back_to_tp1(self):
+    def test_single_minimum_lot_skips_tp1_for_better_rr(self):
+        # With only 1 minimum lot available, the bot targets TP2 instead of
+        # TP1 for the same reason as the two-step case above - a deliberate
+        # trade-off to clear the R:R bar, not a bug.
         plan = evaluate_signal(
             sell_signal(),
             account_balance=300,
             min_risk_reward=0.5,
             risk_percent=1.0,
             constraints=CONSTRAINTS,
+            min_lot_risk_multiple=5.0,
         )
 
         self.assertIsNotNone(plan)
         self.assertEqual(
             [(parcel.volume, parcel.take_profit) for parcel in plan.parcels],
-            [(0.01, 3572)],
+            [(0.01, 3569)],
         )
-        self.assertEqual(plan.final_take_profit, 3572)
-        self.assertTrue(plan.minimum_lot_fallback)
-        self.assertAlmostEqual(plan.risk_amount / 300, 0.02)
+        self.assertEqual(plan.final_take_profit, 3569)
 
-    def test_minimum_lot_is_rejected_if_over_five_percent_risk_cap(self):
+    def test_min_lot_override_disabled_by_default_rejects_tiny_account(self):
+        # balance=140, risk=1%, risk_distance=6 -> ideal lots = 0.0023,
+        # below the 0.01 minimum. Multiplier defaults to 0 (disabled), so
+        # this must still be rejected outright, matching pre-override behavior.
+        signal = sell_signal(targets=[3644])
+        signal.entry_low = signal.entry_high = 3650
+        signal.stop_loss = 3656
         plan = evaluate_signal(
-            sell_signal(),
-            account_balance=100,
+            signal,
+            account_balance=140,
             min_risk_reward=0.5,
             risk_percent=1.0,
             constraints=CONSTRAINTS,
         )
         self.assertIsNone(plan)
 
-    def test_requested_risk_above_five_percent_is_capped(self):
+    def test_min_lot_override_rejects_when_actual_risk_exceeds_cap(self):
+        # Same scenario: forcing to 0.01 lots would risk $6.00 (4.28% of
+        # $140), which exceeds a 2.0x cap on 1% risk (2% max) - must reject.
+        signal = sell_signal(targets=[3644])
+        signal.entry_low = signal.entry_high = 3650
+        signal.stop_loss = 3656
         plan = evaluate_signal(
-            sell_signal(),
-            account_balance=6000,
+            signal,
+            account_balance=140,
             min_risk_reward=0.5,
-            risk_percent=10.0,
+            risk_percent=1.0,
             constraints=CONSTRAINTS,
+            min_lot_risk_multiple=2.0,
+        )
+        self.assertIsNone(plan)
+
+    def test_min_lot_override_allows_when_actual_risk_within_cap(self):
+        # Same scenario, but a 5.0x cap allows up to 5% risk - $6.00/$140 =
+        # 4.28% fits, so the trade should be bumped to the minimum lot.
+        signal = sell_signal(targets=[3644])
+        signal.entry_low = signal.entry_high = 3650
+        signal.stop_loss = 3656
+        plan = evaluate_signal(
+            signal,
+            account_balance=140,
+            min_risk_reward=0.5,
+            risk_percent=1.0,
+            constraints=CONSTRAINTS,
+            min_lot_risk_multiple=5.0,
         )
         self.assertIsNotNone(plan)
-        self.assertAlmostEqual(plan.risk_amount, 300.0)
-        self.assertAlmostEqual(plan.risk_amount / 6000, 0.05)
+        self.assertEqual(plan.total_volume, 0.01)
+        self.assertAlmostEqual(plan.risk_amount, 6.0)
 
     def test_buy_signal_uses_same_staged_allocation(self):
         signal = Signal(

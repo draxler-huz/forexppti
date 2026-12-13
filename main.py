@@ -13,12 +13,14 @@ import asyncio
 import logging
 import os
 import uuid
+import sys
 from collections import OrderedDict
 from dataclasses import replace
 from datetime import datetime, timezone
 
 import config
 from mt5_client import Mt5Client
+from notifier import send_alert
 from risk_manager import (
     MAX_RISK_PERCENT,
     calculate_trailing_stop,
@@ -37,10 +39,28 @@ from signal_parser import (
 import trade_db
 from telegram_listener import build_client, run_listener
 
+# The dashboard log lines below use emoji and box-drawing characters. On
+# Windows, the console's default encoding is often cp1252 (not UTF-8), which
+# can't represent those characters - without this, every dashboard line
+# raises a UnicodeEncodeError inside the logging module itself (visible as
+# "--- Logging error ---" spam in the terminal), even though the same line
+# still writes correctly to bot.log. reconfigure() (Python 3.7+) switches the
+# console to UTF-8, and errors="replace" means even a console that still
+# can't display a character just substitutes it with "?" instead of crashing
+# the log call.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass  # best-effort only; fall back to default console encoding
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    handlers=[logging.FileHandler(config.LOG_FILE), logging.StreamHandler()],
+    handlers=[
+        logging.FileHandler(config.LOG_FILE, encoding="utf-8"),
+        logging.StreamHandler(),
+    ],
 )
 log = logging.getLogger("main")
 log.info("Per-trade risk is hard-capped at %.1f%% of account balance.", MAX_RISK_PERCENT)
@@ -262,6 +282,16 @@ async def _process_signal(signal: Signal, message_id: int) -> None:
             )
             return
 
+    log.info(
+        "Symbol constraints for %s: contract_size=%s volume_min=%s volume_max=%s volume_step=%s",
+        config.MT5_SYMBOL,
+        constraints.contract_size,
+        constraints.volume_min,
+        constraints.volume_max,
+        constraints.volume_step,
+    )
+
+    trace: list[str] = []
     plan = evaluate_signal(
         signal,
         account_balance=balance,
@@ -270,51 +300,60 @@ async def _process_signal(signal: Signal, message_id: int) -> None:
         constraints=constraints,
         execution_entry=execution_entry,
         max_stop_distance=config.MAX_STOP_DISTANCE_POINTS,
+        min_lot_risk_multiple=config.MIN_LOT_RISK_MULTIPLE,
+        trace=trace,
     )
 
+    # The trace is the full step-by-step math (risk distance, lot rounding,
+    # allocation, R:R) - genuinely useful when a signal gets rejected and you
+    # need to see exactly why, so it's kept at DEBUG rather than dropped
+    # entirely. It won't show by default; set logging to DEBUG to see it.
+    for line in trace:
+        log.debug("  trace: %s", line)
+
     if plan is None:
-        log.info(
-            "Signal REJECTED (weighted R:R below %.2f, malformed levels, "
-            "minimum lot exceeds the %.1f%% risk cap, or broker volume limit). "
-            "balance=%.2f",
-            config.MIN_RISK_REWARD,
-            MAX_RISK_PERCENT,
-            balance,
-        )
+        log.warning("❌ [REJECTED] %s - failed safety checks, R:R, or lot sizing. balance=$%.2f", signal.instrument, balance)
         return
 
-    if plan.minimum_lot_fallback:
+    # Approximate profit if every tranche hits its target, in dollars - same
+    # math as risk_amount, just on the reward side instead of the risk side.
+    # "Approximate" because the final tranche's TP is also where the trailing
+    # stop will have moved the earlier tranches to by the time price gets
+    # there in live management, so this is the simple/static estimate, not a
+    # guarantee of what the trade will actually realize.
+    tranche_profits = [
+        parcel.volume * constraints.contract_size * abs(parcel.take_profit - plan.entry)
+        for parcel in plan.parcels
+    ]
+    total_target_profit = sum(tranche_profits)
+
+    direction_label = "\U0001f7e2 BUY" if plan.direction == "buy" else "\U0001f534 SELL"
+    mode_label = "\U0001f9ea DRY RUN" if config.DRY_RUN else "\U0001f534 LIVE TRADE"
+    bar = "█" * 55
+    rule = "─" * 55
+
+    log.info(bar)
+    log.info(" %s | %s %s", mode_label, direction_label, plan.instrument)
+    log.info(bar)
+    log.info(" \U0001f4e5 Entry: %.3f  |  \U0001f6d1 Stop Loss: %.3f", plan.entry, plan.stop_loss)
+    log.info(" ⚖️  R:R:   %.2f  |  \U0001f4b5 Risk: $%.2f", plan.risk_reward, plan.risk_amount)
+    log.info(rule)
+    log.info(" %-10s | %-5s | %-8s | %s", "TRANCHES", "LOTS", "TARGET", "POTENTIAL PROFIT")
+    for i, (parcel, profit) in enumerate(zip(plan.parcels, tranche_profits), start=1):
+        log.info(" TP %-7d | %.2f | %.3f | +$%.2f", i, parcel.volume, parcel.take_profit, profit)
+    log.info(rule)
+    log.info(" \U0001f3c6 Total Potential Profit: +$%.2f", total_target_profit)
+    log.info(bar)
+    if getattr(plan, "minimum_lot_fallback", False):
         log.warning(
-            "Minimum-lot fallback: calculated size was below broker minimum; "
-            "using %.2f lots at %.2f%% account risk (hard cap %.1f%%).",
+            "Minimum-lot fallback: using %.2f lots at %.2f%% account risk "
+            "(hard cap %.1f%%).",
             plan.total_volume,
             100 * plan.risk_amount / balance if balance > 0 else 0,
             MAX_RISK_PERCENT,
         )
 
-    log.info(
-        "Signal ACCEPTED: %s %s volume=%.2f lots entry~%.3f sl=%.3f "
-        "weighted_R:R=%.2f risk=$%.2f tranches=%s final_tp=%.3f",
-        plan.direction.upper(),
-        plan.instrument,
-        plan.total_volume,
-        plan.entry,
-        plan.stop_loss,
-        plan.risk_reward,
-        plan.risk_amount,
-        [(p.volume, p.take_profit) for p in plan.parcels],
-        plan.final_take_profit,
-    )
-
     if config.DRY_RUN:
-        for i, parcel in enumerate(plan.parcels, start=1):
-            log.info(
-                "[DRY RUN] Tranche %d/%d: %.2f lots at TP %.3f",
-                i,
-                len(plan.parcels),
-                parcel.volume,
-                parcel.take_profit,
-            )
         return
 
     trade_id = uuid.uuid4().hex[:16]
@@ -453,6 +492,12 @@ async def _manage_persisted_trade(state: dict, position, current_price: float) -
             )
         trade_db.update_trade_stage(trade_id, "TP1_DONE")
         log.info("Trade %s reconciled to TP1_DONE", trade_id)
+        await _send_alert(
+            f"✅ TP1 HIT on {plan.instrument}!\n"
+            f"Closed {parcels[0].volume:.2f} lots at {parcels[0].take_profit:.3f}\n"
+            f"Stop loss moved to breakeven ({float(current_position.price_open):.3f})\n"
+            f"Bot is now managing the runner."
+        )
         return
 
     if (
@@ -500,6 +545,10 @@ async def _manage_persisted_trade(state: dict, position, current_price: float) -
         )
     trade_db.update_trade_stage(trade_id, "TP2_DONE")
     log.info("Trade %s reconciled to TP2_DONE", trade_id)
+    await _send_alert(
+        f"🏁 Target hit on {plan.instrument} at {plan.trail_trigger:.3f}. "
+        "Dynamic trailing has started for the runner."
+    )
 
 
 async def trade_management_loop() -> None:
@@ -731,13 +780,54 @@ async def trade_management_loop() -> None:
             await asyncio.sleep(1)
 
 
+_telegram_client = None  # set in main() once the client is connected
+
+
+async def _send_alert(message: str) -> None:
+    """Relays a trade-management milestone to TELEGRAM_ALERT_CHAT, if configured."""
+    if _telegram_client is not None:
+        await send_alert(_telegram_client, message)
+
+
 async def main():
+    global _telegram_client
     trade_db.configure_database(config.STATE_DB_PATH)
     trade_db.init_db()
     client = build_client()
     manager_task = asyncio.create_task(trade_management_loop())
     try:
         async with client:
+            _telegram_client = client
+            if config.TELEGRAM_ALERT_CHAT:
+                # Sending to a chat requires Telethon to have that chat's
+                # entity (with its access hash) cached locally first. A raw
+                # numeric ID can ONLY be resolved this way if the chat shows
+                # up in your dialog list (i.e. you've properly joined it, not
+                # just previewed it via an invite link) - get_dialogs() below
+                # covers that case. If TELEGRAM_ALERT_CHAT is instead a
+                # @username or an invite link (https://t.me/+... or
+                # https://t.me/joinchat/...), get_entity() can resolve it
+                # directly, the same way TELEGRAM_CHANNEL already does - no
+                # dialog membership required. Both are tried; if a channel
+                # was only ever previewed (never actually joined) AND you
+                # used its numeric ID rather than its invite link/@username,
+                # neither will find it, and the error will say so below.
+                try:
+                    await client.get_dialogs()
+                    await client.get_entity(config.TELEGRAM_ALERT_CHAT)
+                except Exception:
+                    log.exception(
+                        "Could not resolve TELEGRAM_ALERT_CHAT=%s at startup. If this is a "
+                        "numeric ID, try using the chat's @username or invite link instead "
+                        "(the same format TELEGRAM_CHANNEL uses) - a numeric ID only "
+                        "resolves for chats you're a fully joined member of, not merely "
+                        "previewing via an invite link.",
+                        config.TELEGRAM_ALERT_CHAT,
+                    )
+                await _send_alert(
+                    "\U0001f9ea Bot connected. You'll get a message here when TP1 is hit "
+                    "on an open trade."
+                )
             await run_listener(client, handle_message, handle_deleted_message)
     finally:
         manager_task.cancel()

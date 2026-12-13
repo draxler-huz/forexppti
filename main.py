@@ -297,20 +297,31 @@ async def main():
         async with client:
             _telegram_client = client
             if config.TELEGRAM_ALERT_CHAT:
-                # Sending to a chat by its raw numeric ID requires Telethon
-                # to already have that chat's entity (with its access hash)
-                # cached locally - which normally only happens once you've
-                # fetched your dialog list. Without this, the very first
-                # send attempt in a session can fail with "Cannot find any
-                # entity corresponding to ..." even though you're a member
-                # of the chat. This runs once at startup so every later
-                # send_message call (here, and from trade alerts) resolves
-                # reliably, however TELEGRAM_ALERT_CHAT and TELEGRAM_CHANNEL
-                # were originally set (ID, @username, or invite link).
+                # Sending to a chat requires Telethon to have that chat's
+                # entity (with its access hash) cached locally first. A raw
+                # numeric ID can ONLY be resolved this way if the chat shows
+                # up in your dialog list (i.e. you've properly joined it, not
+                # just previewed it via an invite link) - get_dialogs() below
+                # covers that case. If TELEGRAM_ALERT_CHAT is instead a
+                # @username or an invite link (https://t.me/+... or
+                # https://t.me/joinchat/...), get_entity() can resolve it
+                # directly, the same way TELEGRAM_CHANNEL already does - no
+                # dialog membership required. Both are tried; if a channel
+                # was only ever previewed (never actually joined) AND you
+                # used its numeric ID rather than its invite link/@username,
+                # neither will find it, and the error will say so below.
                 try:
                     await client.get_dialogs()
+                    await client.get_entity(config.TELEGRAM_ALERT_CHAT)
                 except Exception:
-                    log.exception("Could not refresh the Telegram dialog/entity cache at startup")
+                    log.exception(
+                        "Could not resolve TELEGRAM_ALERT_CHAT=%s at startup. If this is a "
+                        "numeric ID, try using the chat's @username or invite link instead "
+                        "(the same format TELEGRAM_CHANNEL uses) - a numeric ID only "
+                        "resolves for chats you're a fully joined member of, not merely "
+                        "previewing via an invite link.",
+                        config.TELEGRAM_ALERT_CHAT,
+                    )
                 await _send_alert(
                     "\U0001f9ea Bot connected. You'll get a message here when TP1 is hit "
                     "on an open trade."

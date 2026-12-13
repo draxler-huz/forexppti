@@ -76,11 +76,14 @@ read signals - no second bot or login required.
 
 1. Create a private Telegram channel or group (e.g. "My Bot Alerts").
 2. Add the Telegram account the bot logs in as (the one tied to
-   `TELEGRAM_PHONE`) as an **admin** of that chat, so it's allowed to post.
-3. Find that chat's numeric ID - a quick way is messaging
-   `@username_to_id_bot`. It looks like `-1001234567890`.
-4. Set `TELEGRAM_ALERT_CHAT=-1001234567890` in your `.env`.
-5. Run `main.py` - if it's configured, you'll immediately get a
+   `TELEGRAM_PHONE`) as a member/**admin** of that chat, so it's allowed to
+   post, and **actually join it with that account** (not just preview it).
+3. Set `TELEGRAM_ALERT_CHAT` to that chat's **@username** if it has one, or
+   its **invite link** (`https://t.me/+...`) otherwise - the same kind of
+   value `TELEGRAM_CHANNEL` above already uses. Avoid a raw numeric ID here:
+   it only resolves for chats this account has fully joined (shows up in its
+   own dialog list), which an invite link or @username doesn't require.
+4. Run `main.py` - if it's configured, you'll immediately get a
    "Bot connected" confirmation message in that chat (a free, repeatable
    test every time the bot starts, so you don't need to add and remove any
    temporary test code).
@@ -88,10 +91,11 @@ read signals - no second bot or login required.
 Leave `TELEGRAM_ALERT_CHAT` blank (the default) to disable this entirely - no
 extra messages are sent anywhere.
 
-A failed alert (chat ID wrong, account not an admin there, a brief network
-hiccup) is logged to `bot.log` and never interrupts real trade management -
-your stop loss and take profits are enforced by the broker either way,
-whether or not the notification itself succeeds.
+A failed alert (chat not resolvable, account not a member/admin there, a
+brief network hiccup) is logged to `bot.log` with a specific reason and never
+interrupts real trade management - your stop loss and take profits are
+enforced by the broker either way, whether or not the notification itself
+succeeds.
 
 ## Requirements
 

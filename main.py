@@ -13,11 +13,11 @@ import asyncio
 import logging
 import os
 from collections import OrderedDict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 import config
 from mt5_client import Mt5Client
-from risk_manager import evaluate_signal
+from risk_manager import evaluate_signal, is_price_valid, is_signal_fresh
 from signal_parser import Signal, parse_signal
 from telegram_listener import build_client, run_listener
 
@@ -71,11 +71,13 @@ async def handle_message(message_id: int, sent_at: datetime, text: str):
         log.info("Message id=%s already processed, skipping (likely a redelivery).", message_id)
         return
 
-    age = datetime.now(timezone.utc) - sent_at
-    if age > timedelta(minutes=config.MAX_SIGNAL_AGE_MINUTES):
+    fresh, age_seconds = is_signal_fresh(sent_at, config.MAX_SIGNAL_AGE_MINUTES)
+    if not fresh:
         log.info(
             "Message id=%s is %.1f minutes old (over the %d-minute limit), skipping as stale.",
-            message_id, age.total_seconds() / 60, config.MAX_SIGNAL_AGE_MINUTES,
+            message_id,
+            age_seconds / 60,
+            config.MAX_SIGNAL_AGE_MINUTES,
         )
         return
 
@@ -120,8 +122,29 @@ async def _process_signal(signal: Signal) -> None:
         balance = await mt5_client.get_balance_async()
         constraints = await mt5_client.get_symbol_constraints_async(config.MT5_SYMBOL)
         realized_pnl_today = await mt5_client.get_today_realized_pnl_async()
+        tick = await mt5_client.get_tick_async(config.MT5_SYMBOL)
     except Exception:
         log.exception("Could not read MT5 account/symbol info, skipping signal.")
+        return
+
+    valid_entry, execution_entry = is_price_valid(
+        direction=signal.direction,
+        signal_entry=signal.entry,
+        tp1=signal.targets[0],
+        current_bid=float(tick.bid),
+        current_ask=float(tick.ask),
+        tolerance=config.ENTRY_TOLERANCE_POINTS,
+    )
+    if not valid_entry or execution_entry is None:
+        log.info(
+            "Signal SKIPPED: entry no longer valid. signal_entry=%.3f "
+            "bid=%.3f ask=%.3f tp1=%.3f tolerance=%.3f",
+            signal.entry,
+            tick.bid,
+            tick.ask,
+            signal.targets[0],
+            config.ENTRY_TOLERANCE_POINTS,
+        )
         return
 
     # Circuit breaker: balance already reflects today's realized P&L (MT5's
@@ -146,6 +169,8 @@ async def _process_signal(signal: Signal) -> None:
         min_risk_reward=config.MIN_RISK_REWARD,
         risk_percent=config.RISK_PERCENT,
         constraints=constraints,
+        execution_entry=execution_entry,
+        max_stop_distance=config.MAX_STOP_DISTANCE_POINTS,
     )
 
     if plan is None:

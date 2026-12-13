@@ -11,6 +11,10 @@ Usage: python generate_session.py
 Requires: pip install qrcode  (not in requirements.txt by default, since
 most people will use the normal phone-code login in main.py/check_setup.py
 instead - install it only if you need this QR path.)
+
+If you already tried the phone-code login and it failed/looped, delete any
+existing telegram_session.session (and .session-journal, if present) in this
+folder first - a half-finished session file can interfere with a fresh login.
 """
 import asyncio
 
@@ -25,7 +29,16 @@ from telegram_listener import SESSION_NAME
 async def main():
     # Must match the session name telegram_listener.py/main.py use, or this
     # login won't actually be picked up when you run the bot.
-    async with TelegramClient(SESSION_NAME, config.TELEGRAM_API_ID, config.TELEGRAM_API_HASH) as client:
+    client = TelegramClient(SESSION_NAME, config.TELEGRAM_API_ID, config.TELEGRAM_API_HASH)
+
+    # Deliberately NOT using "async with client:" here - Telethon's
+    # TelegramClient.__aenter__ calls client.start(), which immediately
+    # kicks off the normal interactive phone-code login (asking for your
+    # phone number) before qr_login() ever gets a chance to run. Connecting
+    # manually instead goes straight to the QR flow.
+    await client.connect()
+
+    try:
         qr_login = await client.qr_login()
 
         qr = qrcode.QRCode(border=1)
@@ -47,6 +60,8 @@ async def main():
         if me:
             print(f"Logged in as: {me.first_name} (@{me.username})")
             print("You can now run check_setup.py or main.py - it won't ask you to log in again.")
+    finally:
+        await client.disconnect()
 
 
 if __name__ == "__main__":

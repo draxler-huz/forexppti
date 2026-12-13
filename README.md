@@ -24,7 +24,8 @@ Telegram channel  -->  signal_parser.py  -->  risk_manager.py  -->  mt5_client.p
 3. `risk_manager.py` sizes a position from `RISK_PERCENT` and the symbol's
    live contract size, then allocates it across TP1/TP2/TP3. The bot applies
    the `MIN_RISK_REWARD` gate to the tranche-weighted reward, after lot-step
-   rounding. For small positions it falls back to TP1 plus a TP3 runner, or
+   rounding, and rejects stop distances above
+   `MAX_STOP_DISTANCE_POINTS`. For small positions it falls back to TP1 plus a TP3 runner, or
    TP1 only when the broker's minimum lot prevents a split.
 4. `mt5_client.py` places one market order with the original stop and final
    take-profit. While the bot is running, it closes each tranche at its

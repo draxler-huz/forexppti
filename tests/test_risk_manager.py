@@ -1,6 +1,10 @@
 import unittest
 
-from risk_manager import SymbolConstraints, evaluate_signal
+from risk_manager import (
+    SymbolConstraints,
+    evaluate_signal,
+    is_price_valid,
+)
 from signal_parser import Signal
 
 
@@ -24,6 +28,45 @@ def sell_signal(targets=None):
 
 
 class RiskManagerTests(unittest.TestCase):
+    def test_wide_stop_is_rejected(self):
+        signal = sell_signal()
+        signal.stop_loss = 3591
+        plan = evaluate_signal(
+            signal,
+            account_balance=6000,
+            min_risk_reward=0.8,
+            risk_percent=1.0,
+            constraints=CONSTRAINTS,
+            max_stop_distance=15.0,
+        )
+        self.assertIsNone(plan)
+
+    def test_sell_accepts_better_entry_and_rejects_worse_entry(self):
+        accepted, entry = is_price_valid(
+            "sell", 3575, 3572, current_bid=3575.5, current_ask=3575.8
+        )
+        self.assertTrue(accepted)
+        self.assertEqual(entry, 3575.5)
+
+        accepted, entry = is_price_valid(
+            "sell", 3575, 3572, current_bid=3574.0, current_ask=3574.3
+        )
+        self.assertFalse(accepted)
+        self.assertIsNone(entry)
+
+    def test_buy_accepts_better_entry_and_rejects_past_tp1(self):
+        accepted, entry = is_price_valid(
+            "buy", 3516, 3519, current_bid=3515.8, current_ask=3515.5
+        )
+        self.assertTrue(accepted)
+        self.assertEqual(entry, 3515.5)
+
+        accepted, entry = is_price_valid(
+            "buy", 3516, 3519, current_bid=3519.0, current_ask=3519.1
+        )
+        self.assertFalse(accepted)
+        self.assertIsNone(entry)
+
     def test_weighted_rr_gates_three_tranche_plan(self):
         plan = evaluate_signal(
             sell_signal(),

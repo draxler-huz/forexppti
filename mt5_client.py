@@ -84,6 +84,12 @@ class Mt5Client:
             volume_step=float(info.volume_step),
         )
 
+    def get_tick(self, symbol: str):
+        tick = mt5.symbol_info_tick(symbol)
+        if tick is None:
+            raise RuntimeError(f"No live tick for '{symbol}'.")
+        return tick
+
     def get_today_realized_pnl(self) -> float:
         """
         Sum of profit + swap + commission for every deal (open and close
@@ -261,6 +267,10 @@ class Mt5Client:
     async def get_symbol_constraints_async(self, symbol: str) -> SymbolConstraints:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(_mt5_executor, self.get_symbol_constraints, symbol)
+
+    async def get_tick_async(self, symbol: str):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(_mt5_executor, self.get_tick, symbol)
 
     async def get_today_realized_pnl_async(self) -> float:
         loop = asyncio.get_running_loop()

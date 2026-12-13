@@ -49,8 +49,9 @@ MAGIC_NUMBER = int(_get("MAGIC_NUMBER", "26121201"))
 PRICE_DEVIATION_POINTS = int(_get("PRICE_DEVIATION_POINTS", "50"))
 
 # --- Trading / risk settings ---
-MIN_RISK_REWARD = float(_get("MIN_RISK_REWARD", "1.0"))
+MIN_RISK_REWARD = float(_get("MIN_RISK_REWARD", "0.8"))
 RISK_PERCENT = float(_get("RISK_PERCENT", "1.0"))
+MAX_STOP_DISTANCE_POINTS = float(_get("MAX_STOP_DISTANCE_POINTS", "15.0"))
 
 LOG_FILE = _get("LOG_FILE", "bot.log")
 
@@ -58,7 +59,11 @@ LOG_FILE = _get("LOG_FILE", "bot.log")
 # is skipped rather than traded - guards against acting on a message replayed
 # long after the fact (e.g. after a reconnect), where the entry zone is
 # almost certainly no longer meaningful.
-MAX_SIGNAL_AGE_MINUTES = int(_get("MAX_SIGNAL_AGE_MINUTES", "5"))
+MAX_SIGNAL_AGE_MINUTES = int(_get("MAX_SIGNAL_AGE_MINUTES", "3"))
+
+# Maximum allowed difference from the exact channel entry for market execution.
+# 0.5 points represents half a displayed gold price point in this bot.
+ENTRY_TOLERANCE_POINTS = float(_get("ENTRY_TOLERANCE_POINTS", "0.5"))
 
 # Kill switch: while a file with this name exists (in the project folder),
 # every incoming signal is skipped without being parsed or traded. Create an

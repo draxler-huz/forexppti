@@ -1,6 +1,7 @@
 """
-Evaluates a signal and allocates risk-sized volume across TP1/TP2/TP3.
+Evaluates signals and allocates risk-sized volume across TP1/TP2/TP3.
 """
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from typing import List
@@ -10,7 +11,6 @@ from signal_parser import Signal
 
 @dataclass
 class SymbolConstraints:
-    """Broker-specific contract and lot constraints fetched from MT5."""
     contract_size: float
     volume_min: float
     volume_max: float
@@ -19,7 +19,6 @@ class SymbolConstraints:
 
 @dataclass
 class Parcel:
-    """A tranche of the position, closed automatically at its take-profit."""
     volume: float
     take_profit: float
 
@@ -39,16 +38,50 @@ class TradePlan:
     trail_stop: float | None = None
 
 
+def is_signal_fresh(sent_at: datetime, max_age_minutes: int) -> tuple[bool, float]:
+    now = datetime.now(timezone.utc)
+    sent_at_utc = (
+        sent_at.replace(tzinfo=timezone.utc)
+        if sent_at.tzinfo is None
+        else sent_at.astimezone(timezone.utc)
+    )
+    age_seconds = (now - sent_at_utc).total_seconds()
+    return age_seconds <= max_age_minutes * 60, age_seconds
+
+
+def is_price_valid(
+    direction: str,
+    signal_entry: float,
+    tp1: float,
+    current_bid: float,
+    current_ask: float,
+    tolerance: float = 0.5,
+) -> tuple[bool, float | None]:
+    if direction == "buy":
+        execution_price = current_ask
+        if execution_price > signal_entry + tolerance:
+            return False, None
+        if execution_price >= tp1:
+            return False, None
+        return True, execution_price
+
+    if direction == "sell":
+        execution_price = current_bid
+        if execution_price < signal_entry - tolerance:
+            return False, None
+        if execution_price <= tp1:
+            return False, None
+        return True, execution_price
+
+    return False, None
+
+
 def _allocate_units(total_units: int, weights: List[float], minimum_units: int) -> List[int]:
-    """Allocate lot-step units by weight, preserving all units and a minimum per tranche."""
     quotas = [total_units * weight / sum(weights) for weight in weights]
     units = [max(minimum_units, int(quota)) for quota in quotas]
 
     while sum(units) > total_units:
-        candidates = [
-            index for index, value in enumerate(units)
-            if value > minimum_units
-        ]
+        candidates = [i for i, value in enumerate(units) if value > minimum_units]
         if not candidates:
             return []
         index = max(candidates, key=lambda i: units[i] - quotas[i])
@@ -73,21 +106,16 @@ def evaluate_signal(
     min_risk_reward: float,
     risk_percent: float,
     constraints: SymbolConstraints,
+    execution_entry: float | None = None,
+    max_stop_distance: float = 15.0,
 ) -> TradePlan | None:
-    """
-    Size total volume from account risk, then allocate 50/30/20 across TP1-3.
-
-    Smaller valid positions use TP1 + runner at TP3, then TP1 only when they
-    cannot support multiple broker-minimum tranches. The R:R gate uses the
-    actual tranche volumes after lot-step rounding.
-    """
     if not signal.targets or constraints.volume_step <= 0 or constraints.contract_size <= 0:
         return None
 
-    entry = signal.entry
+    entry = execution_entry if execution_entry is not None else signal.entry
     stop_loss = signal.stop_loss
     risk_distance = abs(entry - stop_loss)
-    if risk_distance <= 0:
+    if risk_distance <= 0 or risk_distance > max_stop_distance:
         return None
 
     if signal.direction == "buy":
@@ -146,7 +174,6 @@ def evaluate_signal(
     if risk_reward + 1e-12 < min_risk_reward:
         return None
 
-    trail_trigger = signal.targets[1] if len(signal.targets) > 1 else None
     return TradePlan(
         instrument=signal.instrument,
         direction=signal.direction,
@@ -157,6 +184,6 @@ def evaluate_signal(
         risk_amount=total_volume * constraints.contract_size * risk_distance,
         final_take_profit=parcels[-1].take_profit,
         parcels=parcels,
-        trail_trigger=trail_trigger,
-        trail_stop=signal.targets[0] if trail_trigger is not None else None,
+        trail_trigger=signal.targets[1] if len(signal.targets) > 1 else None,
+        trail_stop=signal.targets[0] if len(signal.targets) > 1 else None,
     )

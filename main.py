@@ -297,6 +297,20 @@ async def main():
         async with client:
             _telegram_client = client
             if config.TELEGRAM_ALERT_CHAT:
+                # Sending to a chat by its raw numeric ID requires Telethon
+                # to already have that chat's entity (with its access hash)
+                # cached locally - which normally only happens once you've
+                # fetched your dialog list. Without this, the very first
+                # send attempt in a session can fail with "Cannot find any
+                # entity corresponding to ..." even though you're a member
+                # of the chat. This runs once at startup so every later
+                # send_message call (here, and from trade alerts) resolves
+                # reliably, however TELEGRAM_ALERT_CHAT and TELEGRAM_CHANNEL
+                # were originally set (ID, @username, or invite link).
+                try:
+                    await client.get_dialogs()
+                except Exception:
+                    log.exception("Could not refresh the Telegram dialog/entity cache at startup")
                 await _send_alert(
                     "\U0001f9ea Bot connected. You'll get a message here when TP1 is hit "
                     "on an open trade."

@@ -194,15 +194,30 @@ def evaluate_signal(
         note("REJECTED: position size is below the minimum lot (or above the maximum)")
         return None
 
+    # --- ALLOCATION LOGIC ---
     if total_units >= minimum_units * 3 and len(signal.targets) >= 3:
+        # We have 3+ units. Do the standard 50/30/20 split.
         target_indices = [0, 1, 2]
         weights = [0.50, 0.30, 0.20]
-    elif total_units >= minimum_units * 2 and len(signal.targets) >= 2:
-        target_indices = [0, min(2, len(signal.targets) - 1)]
+        
+    elif total_units >= minimum_units * 2 and len(signal.targets) >= 3:
+        # We have exactly 2 units (0.02 lots). 
+        # Skip TP1 entirely! Split 50/50 between TP2 and TP3 for better R:R.
+        target_indices = [1, 2]
         weights = [0.50, 0.50]
+        
+    elif total_units >= minimum_units * 2 and len(signal.targets) >= 2:
+        # We have 2 units, but the signal only has 2 targets.
+        target_indices = [0, 1]
+        weights = [0.50, 0.50]
+        
     else:
-        target_indices = [0]
+        # We only have 1 unit (0.01 lots). 
+        # Skip TP1 and put it all on TP2 for the best chance of passing R:R.
+        target_index = 1 if len(signal.targets) > 1 else 0
+        target_indices = [target_index]
         weights = [1.0]
+    # ------------------------
     note(f"tranche plan: target_indices={target_indices} weights={weights}")
 
     tranche_units = _allocate_units(total_units, weights, minimum_units)
@@ -221,6 +236,11 @@ def evaluate_signal(
     weighted_reward = sum(
         parcel.volume * abs(parcel.take_profit - entry) for parcel in parcels
     )
+    
+    # Safety check for division by zero
+    if total_volume * risk_distance == 0:
+        return None
+        
     risk_reward = weighted_reward / (total_volume * risk_distance)
     note(f"parcels={[(p.volume, p.take_profit) for p in parcels]} total_volume={total_volume:.2f} "
          f"weighted_risk_reward={risk_reward:.3f} (min required {min_risk_reward})")

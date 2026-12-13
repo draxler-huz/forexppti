@@ -97,7 +97,13 @@ class RiskManagerTests(unittest.TestCase):
         )
         self.assertIsNone(plan)
 
-    def test_two_step_fallback_allocates_tp1_and_runner(self):
+    def test_two_step_fallback_skips_tp1_for_better_rr(self):
+        # With exactly 2 minimum lots and 3+ targets available, the bot
+        # deliberately skips TP1 and splits between TP2/TP3 instead, to
+        # clear the R:R bar more easily - a conscious trade-off (more
+        # signals pass the filter, at the cost of needing price to travel
+        # further before any profit is realized). See risk_manager.py's
+        # allocation comment and the project's design decision on this.
         plan = evaluate_signal(
             sell_signal(),
             account_balance=1200,
@@ -109,7 +115,7 @@ class RiskManagerTests(unittest.TestCase):
         self.assertIsNotNone(plan)
         self.assertEqual(
             [(parcel.volume, parcel.take_profit) for parcel in plan.parcels],
-            [(0.01, 3572), (0.01, 3566)],
+            [(0.01, 3569), (0.01, 3566)],
         )
         self.assertEqual(plan.final_take_profit, 3566)
 
@@ -128,7 +134,10 @@ class RiskManagerTests(unittest.TestCase):
             [(0.01, 3572), (0.01, 3569), (0.01, 3566)],
         )
 
-    def test_single_minimum_lot_falls_back_to_tp1(self):
+    def test_single_minimum_lot_skips_tp1_for_better_rr(self):
+        # With only 1 minimum lot available, the bot targets TP2 instead of
+        # TP1 for the same reason as the two-step case above - a deliberate
+        # trade-off to clear the R:R bar, not a bug.
         plan = evaluate_signal(
             sell_signal(),
             account_balance=600,
@@ -140,9 +149,9 @@ class RiskManagerTests(unittest.TestCase):
         self.assertIsNotNone(plan)
         self.assertEqual(
             [(parcel.volume, parcel.take_profit) for parcel in plan.parcels],
-            [(0.01, 3572)],
+            [(0.01, 3569)],
         )
-        self.assertEqual(plan.final_take_profit, 3572)
+        self.assertEqual(plan.final_take_profit, 3569)
 
     def test_min_lot_override_disabled_by_default_rejects_tiny_account(self):
         # balance=140, risk=1%, risk_distance=6 -> ideal lots = 0.0023,

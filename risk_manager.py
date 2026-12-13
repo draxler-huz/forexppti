@@ -114,6 +114,26 @@ def volume_matches_trade_stage(plan: TradePlan, volume: float, step: float) -> b
     return any(abs(volume - planned) <= step / 4 for planned in expected)
 
 
+def calculate_trailing_stop(direction: str, current_price: float, distance: float) -> float:
+    if distance <= 0:
+        raise ValueError("Trailing distance must be greater than zero.")
+    if direction == "buy":
+        return current_price - distance
+    if direction == "sell":
+        return current_price + distance
+    raise ValueError(f"Unsupported trade direction: {direction}")
+
+
+def stop_is_at_or_better_than(direction: str, current_stop: float, target_stop: float) -> bool:
+    if current_stop <= 0:
+        return False
+    if direction == "buy":
+        return current_stop >= target_stop - 1e-5
+    if direction == "sell":
+        return current_stop <= target_stop + 1e-5
+    raise ValueError(f"Unsupported trade direction: {direction}")
+
+
 def evaluate_signal(
     signal: Signal,
     account_balance: float,

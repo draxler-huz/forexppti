@@ -36,7 +36,9 @@ Telegram channel  -->  signal_parser.py  -->  risk_manager.py  -->  mt5_client.p
    the `MIN_RISK_REWARD` gate to the tranche-weighted reward, after lot-step
    rounding, and rejects stop distances above
    `MAX_STOP_DISTANCE_POINTS`. For small positions it falls back to TP1 plus a TP3 runner, or
-   TP1 only when the broker's minimum lot prevents a split. If calculated
+   TP1 only when the broker's minimum lot prevents a split. After TP2 the
+   remaining runner is trailed at `TRAIL_DISTANCE_POINTS` behind the live
+   price, tightening only. If calculated
    volume is below the broker minimum, it uses the minimum lot only when the
    resulting stop-loss risk is within the hard 5% account-risk cap.
 4. `mt5_client.py` places one market order with the original stop and final
@@ -107,6 +109,7 @@ is discarded after five minutes. These actions run even while `PAUSE` is set.
 | `RISK_PERCENT` | `1.0` | Requested account risk budget; sizing is always capped at 5%. The example `.env` requests `5.0`. |
 | `MIN_RISK_REWARD` | `0.8` | Minimum tranche-weighted reward/risk ratio. |
 | `MAX_STOP_DISTANCE_POINTS` | `15.0` | Rejects signals with wider stops. |
+| `TRAIL_DISTANCE_POINTS` | `2.0` | Runner stop distance after TP2; stop only tightens, checked once per second. Trailing trigger is fixed at TP2. |
 | `MAX_SIGNAL_AGE_MINUTES` | `3` | Rejects stale signal messages. |
 | `ENTRY_TOLERANCE_POINTS` | `0.5` | Maximum adverse price movement allowed before entry. |
 | `MAX_DAILY_LOSS_PERCENT` | `40.0` | Stops new entries after the daily realized-loss limit. |

@@ -52,6 +52,9 @@ PRICE_DEVIATION_POINTS = int(_get("PRICE_DEVIATION_POINTS", "50"))
 MIN_RISK_REWARD = float(_get("MIN_RISK_REWARD", "0.8"))
 RISK_PERCENT = float(_get("RISK_PERCENT", "1.0"))
 MAX_STOP_DISTANCE_POINTS = float(_get("MAX_STOP_DISTANCE_POINTS", "15.0"))
+TRAIL_DISTANCE_POINTS = float(_get("TRAIL_DISTANCE_POINTS", "2.0"))
+if TRAIL_DISTANCE_POINTS <= 0:
+    raise ValueError("TRAIL_DISTANCE_POINTS must be greater than zero.")
 
 LOG_FILE = _get("LOG_FILE", "bot.log")
 STATE_DB_PATH = _get("STATE_DB_PATH", "bot_state.db")

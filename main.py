@@ -21,9 +21,11 @@ import config
 from mt5_client import Mt5Client
 from risk_manager import (
     MAX_RISK_PERCENT,
+    calculate_trailing_stop,
     evaluate_signal,
     is_price_valid,
     is_signal_fresh,
+    stop_is_at_or_better_than,
     volume_matches_trade_stage,
 )
 from signal_parser import (
@@ -369,16 +371,6 @@ def _price_reached(direction: str, price: float, target: float) -> bool:
     return price >= target if direction == "buy" else price <= target
 
 
-def _stop_at_or_better_than(direction: str, current_stop: float, target_stop: float) -> bool:
-    if current_stop <= 0:
-        return False
-    return (
-        current_stop >= target_stop - 1e-5
-        if direction == "buy"
-        else current_stop <= target_stop + 1e-5
-    )
-
-
 async def _manage_persisted_trade(state: dict, position, current_price: float) -> None:
     trade_id = state["trade_id"]
     plan = state["plan"]
@@ -403,9 +395,32 @@ async def _manage_persisted_trade(state: dict, position, current_price: float) -
     if len(parcels) < 2:
         return
 
+    if stage == "TP2_DONE":
+        new_stop = calculate_trailing_stop(
+            plan.direction,
+            current_price,
+            config.TRAIL_DISTANCE_POINTS,
+        )
+        current_stop = float(position.sl or 0)
+        if stop_is_at_or_better_than(plan.direction, current_stop, new_stop):
+            return
+        await mt5_client.move_position_stop_async(
+            position_ticket,
+            plan.direction,
+            new_stop,
+        )
+        log.info(
+            "Trailing stop updated for trade %s to %.3f (price %.3f, distance %.3f)",
+            trade_id,
+            new_stop,
+            current_price,
+            config.TRAIL_DISTANCE_POINTS,
+        )
+        return
+
     after_tp1_volume = initial_volume - parcels[0].volume
     tp1_closed = abs(float(position.volume) - after_tp1_volume) <= tolerance
-    at_breakeven = _stop_at_or_better_than(
+    at_breakeven = stop_is_at_or_better_than(
         plan.direction, float(position.sl or 0), float(position.price_open)
     )
 
@@ -426,7 +441,7 @@ async def _manage_persisted_trade(state: dict, position, current_price: float) -
         if current_position is None:
             trade_db.complete_trade(trade_id)
             return
-        if not _stop_at_or_better_than(
+        if not stop_is_at_or_better_than(
             plan.direction,
             float(current_position.sl or 0),
             float(current_position.price_open),
@@ -457,7 +472,7 @@ async def _manage_persisted_trade(state: dict, position, current_price: float) -
         expected_after_tp2 = after_tp1_volume - parcels[1].volume
         tp2_closed = abs(float(position.volume) - expected_after_tp2) <= tolerance
 
-    stop_already_trailed = _stop_at_or_better_than(
+    stop_already_trailed = stop_is_at_or_better_than(
         plan.direction, float(position.sl or 0), plan.trail_stop
     )
     tp2_reached = _price_reached(plan.direction, current_price, plan.trail_trigger)
@@ -475,7 +490,7 @@ async def _manage_persisted_trade(state: dict, position, current_price: float) -
     if current_position is None:
         trade_db.complete_trade(trade_id)
         return
-    if not _stop_at_or_better_than(
+    if not stop_is_at_or_better_than(
         plan.direction, float(current_position.sl or 0), plan.trail_stop
     ):
         await mt5_client.move_position_stop_async(

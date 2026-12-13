@@ -108,7 +108,18 @@ def evaluate_signal(
     constraints: SymbolConstraints,
     execution_entry: float | None = None,
     max_stop_distance: float = 15.0,
+    min_lot_risk_multiple: float = 0.0,
 ) -> TradePlan | None:
+    """
+    min_lot_risk_multiple: when the ideally-sized position rounds down below
+    the broker's minimum lot, allow bumping up to that minimum ONLY if doing
+    so wouldn't risk more than (min_lot_risk_multiple * risk_percent)% of the
+    balance. 0 (the default) disables this entirely - the trade is rejected
+    outright, same as before. This exists for small accounts where the
+    broker's lot floor is larger than the intended risk would otherwise
+    allow; it is a capped exception, not a way to silently take on
+    unbounded extra risk.
+    """
     if not signal.targets or constraints.volume_step <= 0 or constraints.contract_size <= 0:
         return None
 
@@ -138,6 +149,17 @@ def evaluate_signal(
         constraints.volume_max, constraints.volume_step, ROUND_FLOOR
     )
     total_units = _volume_units(total_volume_raw, constraints.volume_step, ROUND_FLOOR)
+
+    if total_units < minimum_units and min_lot_risk_multiple > 0 and maximum_units >= minimum_units:
+        # Bounded exception: bump to the minimum lot only if the ACTUAL risk
+        # that results stays within the allowed multiple of the configured
+        # risk - otherwise fall through to the normal rejection below.
+        actual_risk = minimum_units * float(step) * constraints.contract_size * risk_distance
+        actual_risk_percent = (actual_risk / account_balance) * 100.0 if account_balance > 0 else float("inf")
+        max_allowed_percent = risk_percent * min_lot_risk_multiple
+        if actual_risk_percent <= max_allowed_percent:
+            total_units = minimum_units
+
     if (
         total_units < minimum_units
         or maximum_units < minimum_units

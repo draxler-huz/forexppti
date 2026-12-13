@@ -53,6 +53,15 @@ MIN_RISK_REWARD = float(_get("MIN_RISK_REWARD", "0.8"))
 RISK_PERCENT = float(_get("RISK_PERCENT", "1.0"))
 MAX_STOP_DISTANCE_POINTS = float(_get("MAX_STOP_DISTANCE_POINTS", "15.0"))
 
+# On a small account, the broker's minimum lot can force more risk than
+# RISK_PERCENT intends (e.g. the ideal size rounds to 0.003 lots but the
+# broker's floor is 0.01). Setting this > 0 allows bumping up to that
+# minimum lot ONLY if doing so wouldn't risk more than this many times
+# RISK_PERCENT of the balance - e.g. 2.0 with RISK_PERCENT=1.0 permits up to
+# 2% actual risk on that one trade, never more, and otherwise the trade is
+# still rejected outright. 0 (default) disables this - no exception at all.
+MIN_LOT_RISK_MULTIPLE = float(_get("MIN_LOT_RISK_MULTIPLE", "0.0"))
+
 LOG_FILE = _get("LOG_FILE", "bot.log")
 
 # A signal older than this (from when it was posted to when the bot sees it)

@@ -171,6 +171,7 @@ async def _process_signal(signal: Signal) -> None:
         constraints=constraints,
         execution_entry=execution_entry,
         max_stop_distance=config.MAX_STOP_DISTANCE_POINTS,
+        min_lot_risk_multiple=config.MIN_LOT_RISK_MULTIPLE,
     )
 
     if plan is None:

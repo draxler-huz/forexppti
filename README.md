@@ -144,6 +144,15 @@ new message posted in the channel.
   your risk amount is too small to reach even the minimum lot
   (`volume_min`), that parcel — or the whole signal — is correctly
   skipped rather than over-risking.
+- **`MIN_LOT_RISK_MULTIPLE` is a bounded, opt-in exception to the rule
+  above** — not a way to silently override your risk settings. When a
+  signal's ideal size rounds below the broker's minimum lot, this allows
+  bumping up to that minimum *only if* the resulting actual risk stays
+  within `MIN_LOT_RISK_MULTIPLE × RISK_PERCENT` of your balance (e.g. a
+  value of `2.0` with `RISK_PERCENT=1.0` permits up to 2% actual risk on
+  that one trade, and no more). If the real risk at the minimum lot would
+  exceed that cap, the trade is still rejected outright. Left at the
+  default `0.0`, this does nothing — exactly the original behavior.
 - **Small balances on a Standard-lot symbol (like gold) often can't size
   at all at normal risk percentages.** Standard gold contracts risk about
   $1 per $1 of price movement per 0.01 lot, so a typical ~$10-20 stop needs

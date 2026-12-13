@@ -185,10 +185,15 @@ async def _process_signal(signal: Signal) -> None:
         trace=trace,
     )
 
+    # The trace is the full step-by-step math (risk distance, lot rounding,
+    # allocation, R:R) - genuinely useful when a signal gets rejected and you
+    # need to see exactly why, so it's kept at DEBUG rather than dropped
+    # entirely. It won't show by default; set logging to DEBUG to see it.
+    for line in trace:
+        log.debug("  trace: %s", line)
+
     if plan is None:
-        log.info("Signal REJECTED. balance=%.2f", balance)
-        for line in trace:
-            log.info("  trace: %s", line)
+        log.warning("❌ [REJECTED] %s - failed safety checks, R:R, or lot sizing. balance=$%.2f", signal.instrument, balance)
         return
 
     # Approximate profit if every tranche hits its target, in dollars - same
@@ -203,34 +208,25 @@ async def _process_signal(signal: Signal) -> None:
     ]
     total_target_profit = sum(tranche_profits)
 
-    for line in trace:
-        log.info("  trace: %s", line)
-    log.info(
-        "Signal ACCEPTED: %s %s volume=%.2f lots entry~%.3f sl=%.3f "
-        "weighted_R:R=%.2f risk=$%.2f target_profit=$%.2f tranches=%s final_tp=%.3f",
-        plan.direction.upper(),
-        plan.instrument,
-        plan.total_volume,
-        plan.entry,
-        plan.stop_loss,
-        plan.risk_reward,
-        plan.risk_amount,
-        total_target_profit,
-        [(p.volume, p.take_profit) for p in plan.parcels],
-        plan.final_take_profit,
-    )
+    direction_label = "\U0001f7e2 BUY" if plan.direction == "buy" else "\U0001f534 SELL"
+    mode_label = "\U0001f9ea DRY RUN" if config.DRY_RUN else "\U0001f534 LIVE TRADE"
+    bar = "█" * 55
+    rule = "─" * 55
+
+    log.info(bar)
+    log.info(" %s | %s %s", mode_label, direction_label, plan.instrument)
+    log.info(bar)
+    log.info(" \U0001f4e5 Entry: %.3f  |  \U0001f6d1 Stop Loss: %.3f", plan.entry, plan.stop_loss)
+    log.info(" ⚖️  R:R:   %.2f  |  \U0001f4b5 Risk: $%.2f", plan.risk_reward, plan.risk_amount)
+    log.info(rule)
+    log.info(" %-10s | %-5s | %-8s | %s", "TRANCHES", "LOTS", "TARGET", "POTENTIAL PROFIT")
+    for i, (parcel, profit) in enumerate(zip(plan.parcels, tranche_profits), start=1):
+        log.info(" TP %-7d | %.2f | %.3f | +$%.2f", i, parcel.volume, parcel.take_profit, profit)
+    log.info(rule)
+    log.info(" \U0001f3c6 Total Potential Profit: +$%.2f", total_target_profit)
+    log.info(bar)
 
     if config.DRY_RUN:
-        for i, (parcel, profit) in enumerate(zip(plan.parcels, tranche_profits), start=1):
-            log.info(
-                "[DRY RUN] Tranche %d/%d: %.2f lots at TP %.3f (~$%.2f if hit)",
-                i,
-                len(plan.parcels),
-                parcel.volume,
-                parcel.take_profit,
-                profit,
-            )
-        log.info("[DRY RUN] Total approximate target profit if all tranches hit: $%.2f", total_target_profit)
         return
 
     try:

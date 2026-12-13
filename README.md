@@ -101,7 +101,12 @@ cp .env.example .env
 ```
 Edit `.env` and fill in:
 - `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_PHONE`
-- `TELEGRAM_CHANNEL` — the channel's @username (or numeric ID if it has none)
+- `TELEGRAM_CHANNEL` — the channel's @username, or its numeric ID if it has
+  no public username (common for private/invite-only channels, or ones with
+  a stylized display name Telethon can't resolve directly). To find the
+  numeric ID: `python list_channels.py` (needs to already be logged in -
+  run `generate_session.py` or `check_setup.py` first) lists every
+  channel/group you're in with the exact value to paste in.
 - `MT5_SYMBOL` — the exact symbol from step 4 (e.g. `XAUUSDm`)
 - `SIGNAL_KEYWORD` — leave as `XAUUSD` unless the channel writes it differently
 - Leave `MT5_LOGIN`/`MT5_PASSWORD`/`MT5_SERVER` blank (you're already logged in manually)

@@ -34,6 +34,7 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS active_trades (
                 trade_id TEXT PRIMARY KEY,
                 account_id TEXT NOT NULL,
+                signal_message_id INTEGER,
                 position_ticket INTEGER UNIQUE,
                 symbol TEXT NOT NULL,
                 plan_json TEXT NOT NULL,
@@ -43,26 +44,47 @@ def init_db() -> None:
             )
             """
         )
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(active_trades)")
+        }
+        if "signal_message_id" not in columns:
+            connection.execute(
+                "ALTER TABLE active_trades ADD COLUMN signal_message_id INTEGER"
+            )
         connection.execute(
             """
             CREATE INDEX IF NOT EXISTS active_trades_status_symbol
             ON active_trades(status, symbol)
             """
         )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS active_trades_signal_message
+            ON active_trades(signal_message_id, status)
+            """
+        )
 
 
-def save_pending_trade(trade_id: str, plan: TradePlan, account_id: str) -> None:
+def save_pending_trade(
+    trade_id: str,
+    plan: TradePlan,
+    account_id: str,
+    signal_message_id: int,
+) -> None:
     now = datetime.now(timezone.utc).isoformat()
     with _connect() as connection:
         connection.execute(
             """
             INSERT INTO active_trades
-                (trade_id, account_id, position_ticket, symbol, plan_json, stage, status, updated_at)
-            VALUES (?, ?, NULL, ?, ?, 'OPEN', 'PENDING', ?)
+                (trade_id, account_id, signal_message_id, position_ticket, symbol, plan_json,
+                 stage, status, updated_at)
+            VALUES (?, ?, ?, NULL, ?, ?, 'OPEN', 'PENDING', ?)
             """,
             (
                 trade_id,
                 account_id,
+                signal_message_id,
                 plan.instrument,
                 json.dumps(asdict(plan), separators=(",", ":")),
                 now,
@@ -111,6 +133,54 @@ def update_trade_stage(trade_id: str, stage: str) -> None:
             raise RuntimeError(f"Could not update trade stage for {trade_id}")
 
 
+def request_tp_update(signal_message_id: int, tp_number: int) -> dict[str, Any] | None:
+    """Atomically queue a channel-reported TP action for its active trade."""
+    with _connect() as connection:
+        row = connection.execute(
+            """
+            SELECT trade_id, stage, status
+            FROM active_trades
+            WHERE signal_message_id = ? AND status IN ('PENDING', 'ACTIVE')
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (signal_message_id,),
+        ).fetchone()
+        if row is None:
+            return None
+
+        trade_id = row["trade_id"]
+        current_stage = row["stage"]
+        target_stage = None
+        if tp_number == 1 and current_stage == "OPEN":
+            target_stage = "FORCE_TP1"
+        elif tp_number == 2 and current_stage == "TP1_DONE":
+            target_stage = "FORCE_TP2"
+        elif tp_number >= 3 and current_stage != "FORCE_CLOSE":
+            target_stage = "FORCE_CLOSE"
+
+        if target_stage is None:
+            return {
+                "trade_id": trade_id,
+                "stage": current_stage,
+                "accepted": False,
+            }
+
+        connection.execute(
+            """
+            UPDATE active_trades
+            SET stage = ?, updated_at = ?
+            WHERE trade_id = ? AND status IN ('PENDING', 'ACTIVE')
+            """,
+            (target_stage, datetime.now(timezone.utc).isoformat(), trade_id),
+        )
+        return {
+            "trade_id": trade_id,
+            "stage": target_stage,
+            "accepted": True,
+        }
+
+
 def mark_trade_review(trade_id: str, ticket: int | None = None) -> None:
     with _connect() as connection:
         result = connection.execute(
@@ -153,7 +223,8 @@ def load_active_trades() -> list[dict[str, Any]]:
     with _connect() as connection:
         rows = connection.execute(
             """
-            SELECT trade_id, account_id, position_ticket, symbol, plan_json, stage, status, updated_at
+            SELECT trade_id, account_id, signal_message_id, position_ticket, symbol,
+                   plan_json, stage, status, updated_at
             FROM active_trades
             WHERE status IN ('PENDING', 'ACTIVE')
             ORDER BY updated_at
@@ -164,6 +235,7 @@ def load_active_trades() -> list[dict[str, Any]]:
         {
             "trade_id": row["trade_id"],
             "account_id": row["account_id"],
+            "signal_message_id": row["signal_message_id"],
             "position_ticket": row["position_ticket"],
             "symbol": row["symbol"],
             "plan": _decode_plan(row["plan_json"]),

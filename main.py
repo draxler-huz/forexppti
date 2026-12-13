@@ -25,7 +25,7 @@ from risk_manager import (
     is_signal_fresh,
     volume_matches_trade_stage,
 )
-from signal_parser import Signal, parse_signal
+from signal_parser import Signal, parse_signal, parse_tp_update
 import trade_db
 from telegram_listener import build_client, run_listener
 
@@ -68,7 +68,48 @@ else:
     log.warning("=" * 60)
 
 
-async def handle_message(message_id: int, sent_at: datetime, text: str):
+async def handle_message(
+    message_id: int,
+    sent_at: datetime,
+    text: str,
+    reply_to_message_id: int | None = None,
+):
+    tp_hit = parse_tp_update(text)
+    if tp_hit is not None:
+        if _already_seen(message_id):
+            log.info("Message id=%s already processed, skipping (likely a redelivery).", message_id)
+            return
+        if reply_to_message_id is None:
+            log.warning(
+                "TP update message id=%s has no reply target; ignoring TP %s update",
+                message_id,
+                tp_hit,
+            )
+            return
+        update = trade_db.request_tp_update(reply_to_message_id, tp_hit)
+        if update is None:
+            log.warning(
+                "TP update message id=%s references unknown or inactive signal %s",
+                message_id,
+                reply_to_message_id,
+            )
+        elif update["accepted"]:
+            log.warning(
+                "Channel reported TP %s for signal %s; queued %s for trade %s",
+                tp_hit,
+                reply_to_message_id,
+                update["stage"],
+                update["trade_id"],
+            )
+        else:
+            log.info(
+                "Ignoring duplicate/out-of-order TP %s update for trade %s at stage %s",
+                tp_hit,
+                update["trade_id"],
+                update["stage"],
+            )
+        return
+
     # Kill switch: create a file named PAUSE (or whatever PAUSE_FILE is set
     # to) in the project folder to instantly stop all new trades, without
     # touching the terminal or restarting the bot. Delete it to resume.
@@ -106,10 +147,10 @@ async def handle_message(message_id: int, sent_at: datetime, text: str):
     )
 
     async with _trade_lock:
-        await _process_signal(signal)
+        await _process_signal(signal, message_id)
 
 
-async def _process_signal(signal: Signal) -> None:
+async def _process_signal(signal: Signal, message_id: int) -> None:
     try:
         if not config.DRY_RUN:
             if trade_db.has_active_trade_for_symbol(signal.instrument):
@@ -218,7 +259,7 @@ async def _process_signal(signal: Signal) -> None:
 
     trade_id = uuid.uuid4().hex[:16]
     comment = f"fx-{trade_id}"
-    trade_db.save_pending_trade(trade_id, plan, account_id)
+    trade_db.save_pending_trade(trade_id, plan, account_id, message_id)
     try:
         response = await mt5_client.place_market_order_async(
             symbol=plan.instrument,
@@ -289,6 +330,18 @@ async def _manage_persisted_trade(state: dict, position, current_price: float) -
     tolerance = 1e-5
     parcels = plan.parcels
 
+    if stage == "FORCE_CLOSE" or (stage == "FORCE_TP1" and len(parcels) < 2):
+        await mt5_client.close_partial_position_async(
+            position_ticket,
+            plan.direction,
+            float(position.volume),
+        )
+        current_position, _ = await mt5_client.position_snapshot_async(position_ticket)
+        if current_position is None:
+            trade_db.complete_trade(trade_id)
+            log.info("Channel TP update closed trade %s", trade_id)
+        return
+
     if len(parcels) < 2:
         return
 
@@ -298,9 +351,12 @@ async def _manage_persisted_trade(state: dict, position, current_price: float) -
         plan.direction, float(position.sl or 0), float(position.price_open)
     )
 
-    if stage == "OPEN":
+    if stage in ("OPEN", "FORCE_TP1"):
+        force_tp1 = stage == "FORCE_TP1"
         if not tp1_closed and not at_breakeven:
-            if not _price_reached(plan.direction, current_price, parcels[0].take_profit):
+            if not force_tp1 and not _price_reached(
+                plan.direction, current_price, parcels[0].take_profit
+            ):
                 return
             await mt5_client.close_partial_position_async(
                 position_ticket,
@@ -326,8 +382,13 @@ async def _manage_persisted_trade(state: dict, position, current_price: float) -
         log.info("Trade %s reconciled to TP1_DONE", trade_id)
         return
 
-    if stage != "TP1_DONE" or plan.trail_trigger is None or plan.trail_stop is None:
+    if (
+        stage not in ("TP1_DONE", "FORCE_TP2")
+        or plan.trail_trigger is None
+        or plan.trail_stop is None
+    ):
         return
+    force_tp2 = stage == "FORCE_TP2"
 
     second_tranche = next(
         (parcel for parcel in parcels[1:] if parcel.take_profit == plan.trail_trigger),
@@ -342,7 +403,7 @@ async def _manage_persisted_trade(state: dict, position, current_price: float) -
         plan.direction, float(position.sl or 0), plan.trail_stop
     )
     tp2_reached = _price_reached(plan.direction, current_price, plan.trail_trigger)
-    if not tp2_closed and not stop_already_trailed and not tp2_reached:
+    if not tp2_closed and not stop_already_trailed and not (force_tp2 or tp2_reached):
         return
 
     if second_tranche is not None and not tp2_closed:

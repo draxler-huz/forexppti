@@ -24,7 +24,9 @@ def build_client() -> TelegramClient:
 
 async def run_listener(client: TelegramClient, on_message):
     """
-    on_message: async callable(message_id: int, sent_at: datetime, text: str) -> None,
+    on_message: async callable(
+        message_id: int, sent_at: datetime, text: str, reply_to_message_id: int | None
+    ) -> None,
     invoked for every new message posted in the configured channel.
     sent_at is timezone-aware UTC, as Telethon provides it.
     """
@@ -36,7 +38,12 @@ async def run_listener(client: TelegramClient, on_message):
         text = event.raw_text or ""
         log.info("New channel message id=%s (%d chars)", event.id, len(text))
         try:
-            await on_message(event.id, event.date, text)
+            await on_message(
+                event.id,
+                event.date,
+                text,
+                event.message.reply_to_msg_id,
+            )
         except Exception:
             log.exception("Error handling message id=%s", event.id)
 

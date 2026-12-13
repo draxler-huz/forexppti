@@ -50,6 +50,19 @@ def _is_update(text: str) -> bool:
     return False
 
 
+def parse_tp_update(text: str) -> Optional[int]:
+    """Return the reported TP number, or 99 for an all-targets update."""
+    if not text:
+        return None
+
+    normalized = _normalize(text).upper()
+    if re.search(r"\bALL\s+TPS?\s+HITS?\b", normalized):
+        return 99
+
+    match = re.search(r"\bTP\s*(\d+)\s*HIT\b", normalized)
+    return int(match.group(1)) if match else None
+
+
 def _find_direction(text: str) -> Optional[str]:
     match = re.search(r"\b(BUY|SELL)\s*\|", text, re.IGNORECASE)
     if match:

@@ -20,7 +20,7 @@ Telegram channel  -->  signal_parser.py  -->  risk_manager.py  -->  mt5_client.p
    API credentials instead — it only ever reads, never posts.
 2. `signal_parser.py` extracts instrument, direction (buy/sell), entry,
    Unicode or ASCII TP labels, and stop loss from the channel message.
-   TP-hit and completed-result updates are rejected explicitly.
+   TP-hit updates are parsed separately from new signals.
 3. `risk_manager.py` sizes a position from `RISK_PERCENT` and the symbol's
    live contract size, then allocates it across TP1/TP2/TP3. The bot applies
    the `MIN_RISK_REWARD` gate to the tranche-weighted reward, after lot-step
@@ -35,6 +35,14 @@ Telegram channel  -->  signal_parser.py  -->  risk_manager.py  -->  mt5_client.p
    since MT5's API is synchronous and not safe to call from multiple threads
    at once — this keeps the Telegram connection responsive while an order
    is being placed.
+5. TP-hit replies to the original signal are matched through the persisted
+   Telegram message ID. TP1 and TP2 reports queue the corresponding partial
+   close/stop adjustment without waiting for MT5 price to cross the target.
+   TP3-or-later or an "ALL TP HIT" report closes the remaining position.
+   Updates that are not replies to a tracked signal, or arrive out of order,
+   are ignored.
+   The channel may use a different price feed, so an update can cause an
+   earlier or worse fill than the MT5 target; verify this behavior on demo.
 
 The bot manages one open position per configured symbol. Keep it running for
 partial closes and stop adjustments; the broker-side initial stop and final
@@ -54,9 +62,9 @@ Every decision — parsed, accepted, rejected, and why — is written to
 ## Safety guardrails
 
 - **Kill switch**: create an empty file named `PAUSE` (configurable via
-  `PAUSE_FILE`) in the project folder to instantly stop all new trades —
-  checked on every incoming message, so there's no delay or restart needed.
-  Delete the file to resume.
+  `PAUSE_FILE`) in the project folder to instantly stop all new trades.
+  Already-open positions continue to be managed, including confirmed
+  channel TP updates. Delete the file to resume new entries.
 - **Stale-signal gate**: a message older than `MAX_SIGNAL_AGE_MINUTES` (from
   when it was posted to when the bot processes it) is skipped rather than
   traded — guards against acting on a backlog of messages after a
@@ -175,7 +183,7 @@ new message posted in the channel.
 | File | Purpose |
 |---|---|
 | `config.py` | Loads and validates all settings from `.env` |
-| `signal_parser.py` | Regex-based parser: message text -> `Signal` |
+| `signal_parser.py` | Parses signals and channel TP-hit updates |
 | `risk_manager.py` | R:R gate + lot sizing -> `TradePlan` |
 | `mt5_client.py` | Places orders via the MetaTrader5 package |
 | `telegram_listener.py` | Telethon client watching the channel |

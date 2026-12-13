@@ -1,6 +1,6 @@
 import unittest
 
-from signal_parser import parse_signal
+from signal_parser import parse_signal, parse_tp_update
 
 
 XAU = "XAUUSD"
@@ -63,6 +63,12 @@ class SignalParserTests(unittest.TestCase):
     def test_all_targets_update_is_rejected(self):
         text = "✔️#XAUUSD_SELL\n\n✔️ALL 𝐓𝐏 𝐇𝐈𝐓  240+𝐏𝐈𝐏𝐒 𝐏𝐑𝐎𝐅𝐈𝐓 𝐃𝐎𝐍𝐄"
         self.assertIsNone(parse_signal(text, XAU, BROKER))
+
+    def test_tp_update_parser_handles_bold_and_superscript_text(self):
+        self.assertEqual(parse_tp_update("✔️𝐓𝐏 1 𝐇𝐈𝐓"), 1)
+        self.assertEqual(parse_tp_update("TP² HIT"), 2)
+        self.assertEqual(parse_tp_update("✔️ALL 𝐓𝐏 𝐇𝐈𝐓"), 99)
+        self.assertIsNone(parse_tp_update("TP 2 pending"))
 
     def test_chatter_is_rejected(self):
         texts = [

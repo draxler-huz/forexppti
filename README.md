@@ -43,6 +43,10 @@ Telegram channel  -->  signal_parser.py  -->  risk_manager.py  -->  mt5_client.p
    are ignored.
    The channel may use a different price feed, so an update can cause an
    earlier or worse fill than the MT5 target; verify this behavior on demo.
+6. Cancellation replies to the original signal, and deletions of a tracked
+   signal, queue a full close of any matching open position. Only messages
+   linked to an active tracked signal can cancel a trade; cancellation
+   actions also run while the new-entry `PAUSE` switch is set.
 
 The bot manages one open position per configured symbol. Keep it running for
 partial closes and stop adjustments; the broker-side initial stop and final
@@ -72,6 +76,10 @@ Every decision — parsed, accepted, rejected, and why — is written to
 - **Duplicate protection**: each Telegram message ID is only ever processed
   once per run, so a redelivered message can't trigger a second trade on
   the same signal.
+- **Cancellation handling**: explicit cancellation replies and tracked signal
+  deletions are matched to the originating Telegram message ID. A matching
+  open trade is closed by the manager; unrelated messages are ignored. An
+  ambiguous or account-mismatched trade remains under manual review.
 - **Daily loss circuit breaker**: once today's realized losses (pulled from
   MT5's own deal history, UTC day boundary) reach `MAX_DAILY_LOSS_PERCENT`
   of what the account started the day with, no new trades are placed until
@@ -183,7 +191,7 @@ new message posted in the channel.
 | File | Purpose |
 |---|---|
 | `config.py` | Loads and validates all settings from `.env` |
-| `signal_parser.py` | Parses signals and channel TP-hit updates |
+| `signal_parser.py` | Parses signals, TP-hit updates, and cancellations |
 | `risk_manager.py` | R:R gate + lot sizing -> `TradePlan` |
 | `mt5_client.py` | Places orders via the MetaTrader5 package |
 | `telegram_listener.py` | Telethon client watching the channel |

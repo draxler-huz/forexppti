@@ -83,6 +83,16 @@ class TradeDatabaseTests(unittest.TestCase):
         self.assertEqual(all_hit["stage"], "FORCE_CLOSE")
         self.assertTrue(all_hit["accepted"])
 
+    def test_cancellation_update_is_persisted_and_idempotent(self):
+        trade_db.save_pending_trade("trade-123", self.plan, "123@demo", 1001)
+
+        cancellation = trade_db.request_trade_cancellation(1001)
+        duplicate = trade_db.request_trade_cancellation(1001)
+
+        self.assertTrue(cancellation["accepted"])
+        self.assertFalse(duplicate["accepted"])
+        self.assertEqual(trade_db.load_active_trades()[0]["stage"], "CANCELLED")
+
 
 if __name__ == "__main__":
     unittest.main()

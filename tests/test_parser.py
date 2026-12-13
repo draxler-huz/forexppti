@@ -1,6 +1,6 @@
 import unittest
 
-from signal_parser import parse_signal, parse_tp_update
+from signal_parser import parse_cancellation, parse_signal, parse_tp_update
 
 
 XAU = "XAUUSD"
@@ -69,6 +69,23 @@ class SignalParserTests(unittest.TestCase):
         self.assertEqual(parse_tp_update("TP² HIT"), 2)
         self.assertEqual(parse_tp_update("✔️ALL 𝐓𝐏 𝐇𝐈𝐓"), 99)
         self.assertIsNone(parse_tp_update("TP 2 pending"))
+
+    def test_cancellation_parser_matches_explicit_void_phrases(self):
+        for text in (
+            "Trade cancelled",
+            "CANCELED",
+            "Invalid setup, skip this one",
+            "Please IGNORE THIS signal",
+            "CLOSE NOW",
+            "ABORT",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(parse_cancellation(text))
+        self.assertFalse(parse_cancellation("Signal is valid, TP1 hit"))
+
+    def test_cancelled_signal_text_is_not_tradeable(self):
+        text = "XAUUSD SELL | ENTRY 3575\nTP1 3572\nSL 3581\nINVALID SETUP"
+        self.assertIsNone(parse_signal(text, XAU, BROKER))
 
     def test_chatter_is_rejected(self):
         texts = [

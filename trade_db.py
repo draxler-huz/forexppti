@@ -181,6 +181,37 @@ def request_tp_update(signal_message_id: int, tp_number: int) -> dict[str, Any] 
         }
 
 
+def request_trade_cancellation(signal_message_id: int) -> dict[str, Any] | None:
+    """Queue an immediate close for a persisted signal that was cancelled."""
+    with _connect() as connection:
+        row = connection.execute(
+            """
+            SELECT trade_id, stage
+            FROM active_trades
+            WHERE signal_message_id = ? AND status IN ('PENDING', 'ACTIVE')
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (signal_message_id,),
+        ).fetchone()
+        if row is None:
+            return None
+
+        trade_id = row["trade_id"]
+        if row["stage"] == "CANCELLED":
+            return {"trade_id": trade_id, "accepted": False}
+
+        connection.execute(
+            """
+            UPDATE active_trades
+            SET stage = 'CANCELLED', updated_at = ?
+            WHERE trade_id = ? AND status IN ('PENDING', 'ACTIVE')
+            """,
+            (datetime.now(timezone.utc).isoformat(), trade_id),
+        )
+        return {"trade_id": trade_id, "accepted": True}
+
+
 def mark_trade_review(trade_id: str, ticket: int | None = None) -> None:
     with _connect() as connection:
         result = connection.execute(

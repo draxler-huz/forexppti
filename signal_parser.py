@@ -42,6 +42,8 @@ def _normalize(text: str) -> str:
 
 def _is_update(text: str) -> bool:
     """Reject TP-hit and completed-result messages before signal parsing."""
+    if parse_cancellation(text):
+        return True
     normalized = _normalize(text).upper()
     if re.search(r"\bTP\s*\d?\s*HIT\b", normalized):
         return True
@@ -61,6 +63,24 @@ def parse_tp_update(text: str) -> Optional[int]:
 
     match = re.search(r"\bTP\s*(\d+)\s*HIT\b", normalized)
     return int(match.group(1)) if match else None
+
+
+def parse_cancellation(text: str) -> bool:
+    """Return whether a message explicitly indicates a signal cancellation."""
+    if not text:
+        return False
+
+    normalized = _normalize(text).upper()
+    phrases = (
+        r"\bCANCEL(?:LED|ED)?\b",
+        r"\bIGNORE\s+THIS\b",
+        r"\bSKIP\s+THIS\b",
+        r"\bINVALID\s+SETUP\b",
+        r"\bCLOSE\s+MANUALLY\b",
+        r"\bCLOSE\s+NOW\b",
+        r"\bABORT\b",
+    )
+    return any(re.search(phrase, normalized) for phrase in phrases)
 
 
 def _find_direction(text: str) -> Optional[str]:

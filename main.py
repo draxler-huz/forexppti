@@ -25,7 +25,12 @@ from risk_manager import (
     is_signal_fresh,
     volume_matches_trade_stage,
 )
-from signal_parser import Signal, parse_signal, parse_tp_update
+from signal_parser import (
+    Signal,
+    parse_cancellation,
+    parse_signal,
+    parse_tp_update,
+)
 import trade_db
 from telegram_listener import build_client, run_listener
 
@@ -74,6 +79,19 @@ async def handle_message(
     text: str,
     reply_to_message_id: int | None = None,
 ):
+    if parse_cancellation(text):
+        if _already_seen(message_id):
+            log.info("Message id=%s already processed, skipping (likely a redelivery).", message_id)
+            return
+        if reply_to_message_id is None:
+            log.warning(
+                "Cancellation message id=%s has no reply target; ignoring",
+                message_id,
+            )
+            return
+        _queue_trade_cancellation(reply_to_message_id, f"reply message {message_id}")
+        return
+
     tp_hit = parse_tp_update(text)
     if tp_hit is not None:
         if _already_seen(message_id):
@@ -148,6 +166,33 @@ async def handle_message(
 
     async with _trade_lock:
         await _process_signal(signal, message_id)
+
+
+def _queue_trade_cancellation(signal_message_id: int, source: str) -> None:
+    cancellation = trade_db.request_trade_cancellation(signal_message_id)
+    if cancellation is None:
+        log.warning(
+            "Cancellation from %s references unknown or inactive signal %s",
+            source,
+            signal_message_id,
+        )
+    elif cancellation["accepted"]:
+        log.warning(
+            "Cancellation from %s queued for trade %s (signal %s)",
+            source,
+            cancellation["trade_id"],
+            signal_message_id,
+        )
+    else:
+        log.info(
+            "Cancellation from %s already queued for trade %s",
+            source,
+            cancellation["trade_id"],
+        )
+
+
+async def handle_deleted_message(message_id: int) -> None:
+    _queue_trade_cancellation(message_id, f"deleted signal message {message_id}")
 
 
 async def _process_signal(signal: Signal, message_id: int) -> None:
@@ -538,30 +583,62 @@ async def trade_management_loop() -> None:
                         position.ticket,
                         state["stage"],
                     )
-                    constraints = constraints_by_symbol.get(state["symbol"])
-                    if constraints is None:
-                        constraints = await mt5_client.get_symbol_constraints_async(
-                            state["symbol"]
-                        )
-                        constraints_by_symbol[state["symbol"]] = constraints
-                    if (
-                        state["status"] == "PENDING"
-                        and abs(float(position.volume) - actual_plan.total_volume)
-                        > constraints.volume_step / 4
-                    ):
-                        trade_db.mark_trade_review(
-                            state["trade_id"],
-                            int(position.ticket),
-                        )
-                        log.critical(
-                            "Pending order %s has broker volume %.4f, expected %.4f. "
-                            "Its execution stage is ambiguous; staged management "
-                            "paused and broker SL/TP left active.",
-                            state["trade_id"],
-                            float(position.volume),
-                            actual_plan.total_volume,
-                        )
+                    if state["stage"] != "CANCELLED":
+                        constraints = constraints_by_symbol.get(state["symbol"])
+                        if constraints is None:
+                            constraints = await mt5_client.get_symbol_constraints_async(
+                                state["symbol"]
+                            )
+                            constraints_by_symbol[state["symbol"]] = constraints
+                        if (
+                            state["status"] == "PENDING"
+                            and abs(float(position.volume) - actual_plan.total_volume)
+                            > constraints.volume_step / 4
+                        ):
+                            trade_db.mark_trade_review(
+                                state["trade_id"],
+                                int(position.ticket),
+                            )
+                            log.critical(
+                                "Pending order %s has broker volume %.4f, expected %.4f. "
+                                "Its execution stage is ambiguous; staged management "
+                                "paused and broker SL/TP left active.",
+                                state["trade_id"],
+                                float(position.volume),
+                                actual_plan.total_volume,
+                            )
+                            continue
+
+                if state["stage"] == "CANCELLED":
+                    current_position, _ = await mt5_client.position_snapshot_async(
+                        int(position.ticket)
+                    )
+                    if current_position is None:
+                        trade_db.complete_trade(state["trade_id"])
                         continue
+                    await mt5_client.close_partial_position_async(
+                        int(current_position.ticket),
+                        state["plan"].direction,
+                        float(current_position.volume),
+                    )
+                    remaining_position, _ = await mt5_client.position_snapshot_async(
+                        int(current_position.ticket)
+                    )
+                    if remaining_position is None:
+                        trade_db.complete_trade(state["trade_id"])
+                        log.warning(
+                            "Cancelled trade %s closed at broker ticket %s",
+                            state["trade_id"],
+                            current_position.ticket,
+                        )
+                    else:
+                        log.error(
+                            "Cancellation close for trade %s left %.4f lots open; "
+                            "will retry during reconciliation",
+                            state["trade_id"],
+                            float(remaining_position.volume),
+                        )
+                    continue
 
                 if state["stage"] == "REVIEW":
                     continue
@@ -633,7 +710,7 @@ async def main():
     manager_task = asyncio.create_task(trade_management_loop())
     try:
         async with client:
-            await run_listener(client, handle_message)
+            await run_listener(client, handle_message, handle_deleted_message)
     finally:
         manager_task.cancel()
         await asyncio.gather(manager_task, return_exceptions=True)

@@ -87,6 +87,30 @@ class SignalParserTests(unittest.TestCase):
         text = "XAUUSD SELL | ENTRY 3575\nTP1 3572\nSL 3581\nINVALID SETUP"
         self.assertIsNone(parse_signal(text, XAU, BROKER))
 
+    def test_extreme_sell_stop_loss_is_corrected_to_assumed_distance(self):
+        text = "XAUUSD SELL | ENTRY 3658\nTP1 3655\nTP2 3652\nSL 3863"
+        with self.assertLogs("signal_parser", level="WARNING") as logs:
+            signal = parse_signal(text, XAU, BROKER)
+
+        self.assertIsNotNone(signal)
+        self.assertEqual(signal.stop_loss, 3664)
+        self.assertIn("correcting to assumed 6.0-point stop", logs.output[0])
+
+    def test_extreme_buy_stop_loss_is_corrected_but_wrong_side_is_rejected(self):
+        extreme = "XAUUSD BUY | ENTRY 3712\nTP1 3715\nTP2 3718\nSL 3400"
+        signal = parse_signal(extreme, XAU, BROKER)
+        self.assertIsNotNone(signal)
+        self.assertEqual(signal.stop_loss, 3706)
+
+        wrong_side = "XAUUSD BUY | ENTRY 3712\nTP1 3715\nTP2 3718\nSL 3718"
+        self.assertIsNone(parse_signal(wrong_side, XAU, BROKER))
+
+    def test_stop_loss_at_25_points_is_not_corrected(self):
+        text = "XAUUSD SELL | ENTRY 3658\nTP1 3655\nTP2 3652\nSL 3683"
+        signal = parse_signal(text, XAU, BROKER)
+        self.assertIsNotNone(signal)
+        self.assertEqual(signal.stop_loss, 3683)
+
     def test_chatter_is_rejected(self):
         texts = [
             "Good #MorninG Traders 🔥",

@@ -25,6 +25,12 @@ Telegram channel  -->  signal_parser.py  -->  risk_manager.py  -->  mt5_client.p
 2. `signal_parser.py` extracts instrument, direction (buy/sell), entry,
    Unicode or ASCII TP labels, and stop loss from the channel message.
    TP-hit updates are parsed separately from new signals.
+   A stop loss on the wrong side of entry is rejected. An otherwise valid
+   stop more than 25 points from the entry midpoint is treated as a likely
+   typo and replaced with a 6-point stop on the correct side; this correction
+   is logged, and risk sizing uses the corrected stop. Stops 25 points or
+   closer are not rewritten (and the configured maximum stop-distance gate
+   still applies).
 3. `risk_manager.py` sizes a position from `RISK_PERCENT` and the symbol's
    live contract size, then allocates it across TP1/TP2/TP3. The bot applies
    the `MIN_RISK_REWARD` gate to the tranche-weighted reward, after lot-step

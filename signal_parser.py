@@ -12,6 +12,7 @@ The channel format is based on:
 
 It also tolerates ASCII TP labels, entry zones, and STOP LOSS labels.
 """
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -19,6 +20,9 @@ from typing import List, Optional
 
 NUMBER = r"\d{1,6}(?:\.\d+)?"
 _SUPERSCRIPT_MAP = str.maketrans("¹²³⁴⁵⁶⁷⁸⁹⁰", "1234567890")
+_SL_TYPO_THRESHOLD = 25.0
+_ASSUMED_SL_DISTANCE = 6.0
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -180,6 +184,33 @@ def parse_signal(text: str, signal_keyword: str, broker_symbol: str) -> Optional
         and targets
     ):
         return None
+
+    entry_mid = (entry_low + entry_high) / 2
+    wrong_side_sl = (
+        direction == "sell" and stop_loss <= entry_mid
+    ) or (
+        direction == "buy" and stop_loss >= entry_mid
+    )
+    if wrong_side_sl:
+        return None
+
+    original_stop_loss = stop_loss
+    if abs(entry_mid - stop_loss) > _SL_TYPO_THRESHOLD:
+        stop_loss = (
+            entry_mid + _ASSUMED_SL_DISTANCE
+            if direction == "sell"
+            else entry_mid - _ASSUMED_SL_DISTANCE
+        )
+        log.warning(
+            "Signal stop loss %.3f is more than %.1f points from entry %.3f; "
+            "correcting to assumed %.1f-point stop %.3f",
+            original_stop_loss,
+            _SL_TYPO_THRESHOLD,
+            entry_mid,
+            _ASSUMED_SL_DISTANCE,
+            stop_loss,
+        )
+
     if not _validate(direction, entry_low, entry_high, stop_loss, targets):
         return None
 

@@ -40,6 +40,14 @@ The bot manages one open position per configured symbol. Keep it running for
 partial closes and stop adjustments; the broker-side initial stop and final
 TP remain attached to the position if the process disconnects.
 
+Active plans and their management stage are stored in `bot_state.db` before
+an order is sent. On startup and after MT5 reconnects, the manager reconciles
+the database with live positions and infers completed partials from broker
+volume and stop-loss values. Unmatched bot positions are reported and left
+with their existing broker SL/TP rather than guessed at or modified. Trade
+state is bound to the MT5 account login/server; switching accounts pauses
+management and requires manual review.
+
 Every decision — parsed, accepted, rejected, and why — is written to
 `bot.log` as well as the console.
 
@@ -171,4 +179,5 @@ new message posted in the channel.
 | `risk_manager.py` | R:R gate + lot sizing -> `TradePlan` |
 | `mt5_client.py` | Places orders via the MetaTrader5 package |
 | `telegram_listener.py` | Telethon client watching the channel |
+| `trade_db.py` | SQLite persistence for active trade plans and stages |
 | `main.py` | Wires it all together, logs everything |

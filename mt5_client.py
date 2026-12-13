@@ -13,7 +13,7 @@ from datetime import datetime, time, timezone
 import MetaTrader5 as mt5
 
 import config
-from risk_manager import SymbolConstraints, TradePlan
+from risk_manager import SymbolConstraints
 
 log = logging.getLogger(__name__)
 
@@ -34,28 +34,31 @@ class Mt5Client:
             kwargs["login"] = int(config.MT5_LOGIN)
             kwargs["password"] = config.MT5_PASSWORD
             kwargs["server"] = config.MT5_SERVER
+        self._initialize_kwargs = kwargs
 
-        if not mt5.initialize(**kwargs):
+        self._initialize_connection()
+
+    def _initialize_connection(self) -> None:
+        if not mt5.initialize(**self._initialize_kwargs):
             code, desc = mt5.last_error()
             raise RuntimeError(
                 f"MT5 initialize() failed ({code}: {desc}). Is the Exness MT5 "
                 f"terminal open and logged in on this PC?"
             )
-
         account = mt5.account_info()
         if account is None:
+            mt5.shutdown()
             raise RuntimeError(
                 "MT5 connected but no account is logged in. Log into your "
                 "demo account in the terminal first, or set MT5_LOGIN/"
                 "MT5_PASSWORD/MT5_SERVER in .env."
             )
-
         if not mt5.symbol_select(config.MT5_SYMBOL, True):
+            mt5.shutdown()
             raise RuntimeError(
                 f"Symbol '{config.MT5_SYMBOL}' not found/selectable. Check the "
                 f"exact spelling (case-sensitive) in your terminal's Market Watch."
             )
-
         log.info(
             "MT5 connected: account=%s server=%s balance=%.2f %s",
             account.login,
@@ -64,16 +67,87 @@ class Mt5Client:
             account.currency,
         )
 
+    def _ensure_connection(self) -> None:
+        terminal = mt5.terminal_info()
+        account = mt5.account_info()
+        if terminal is not None and account is not None:
+            if not getattr(terminal, "connected", True):
+                raise RuntimeError("MT5 terminal is disconnected from the broker.")
+            return
+        log.warning("MT5 terminal disconnected; attempting to reconnect.")
+        mt5.shutdown()
+        self._initialize_connection()
+        terminal = mt5.terminal_info()
+        if terminal is None or not getattr(terminal, "connected", True):
+            raise RuntimeError("MT5 reinitialized but is still disconnected from the broker.")
+        log.info("MT5 connection restored.")
+
+    def _bot_positions(self):
+        self._ensure_connection()
+        positions = mt5.positions_get()
+        if positions is None:
+            code, desc = mt5.last_error()
+            raise RuntimeError(f"Could not read MT5 positions ({code}: {desc})")
+        return tuple(
+            position for position in positions
+            if position.magic == config.MAGIC_NUMBER
+        )
+
+    def _position_by_ticket(self, ticket: int):
+        self._ensure_connection()
+        positions = mt5.positions_get(ticket=ticket)
+        if positions is None:
+            code, desc = mt5.last_error()
+            raise RuntimeError(f"Could not read position {ticket} ({code}: {desc})")
+        return positions[0] if positions else None
+
+    def find_position_for_trade(self, trade_id: str, symbol: str):
+        return next(
+            (
+                position for position in self._bot_positions()
+                if position.symbol == symbol
+                and trade_id in (position.comment or "")
+            ),
+            None,
+        )
+
+    def bot_positions(self):
+        return self._bot_positions()
+
+    def _position_snapshot(self, ticket: int):
+        position = self._position_by_ticket(ticket)
+        if position is None:
+            return None, None
+        tick = mt5.symbol_info_tick(position.symbol)
+        if tick is None:
+            code, desc = mt5.last_error()
+            raise RuntimeError(f"Could not read tick for {position.symbol} ({code}: {desc})")
+        price = tick.bid if position.type == mt5.POSITION_TYPE_BUY else tick.ask
+        return position, float(price)
+
     def shutdown(self):
         mt5.shutdown()
 
+    async def shutdown_async(self) -> None:
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(_mt5_executor, self.shutdown)
+
     def get_balance(self) -> float:
+        self._ensure_connection()
         account = mt5.account_info()
         if account is None:
             raise RuntimeError("Lost connection to MT5 account.")
         return float(account.balance)
 
+    def get_account_id(self) -> str:
+        self._ensure_connection()
+        account = mt5.account_info()
+        if account is None:
+            raise RuntimeError("Lost connection to MT5 account.")
+        return f"{account.login}@{account.server}"
+
     def get_symbol_constraints(self, symbol: str) -> SymbolConstraints:
+        self._ensure_connection()
         info = mt5.symbol_info(symbol)
         if info is None:
             raise RuntimeError(f"Could not read symbol info for '{symbol}'.")
@@ -85,6 +159,7 @@ class Mt5Client:
         )
 
     def get_tick(self, symbol: str):
+        self._ensure_connection()
         tick = mt5.symbol_info_tick(symbol)
         if tick is None:
             raise RuntimeError(f"No live tick for '{symbol}'.")
@@ -97,6 +172,7 @@ class Mt5Client:
         include floating P&L on any still-open position, which is exactly
         what you want for a "how much have I actually lost today" check.
         """
+        self._ensure_connection()
         now = datetime.now(timezone.utc)
         today_start = datetime.combine(now.date(), time.min, tzinfo=timezone.utc)
         deals = mt5.history_deals_get(today_start, now)
@@ -105,6 +181,7 @@ class Mt5Client:
         return sum(d.profit + d.swap + d.commission for d in deals)
 
     def _pick_filling_mode(self, symbol: str) -> int:
+        self._ensure_connection()
         info = mt5.symbol_info(symbol)
         flags = info.filling_mode if info else 0
         # SYMBOL_FILLING_FOK = 1, SYMBOL_FILLING_IOC = 2 (bitmask)
@@ -121,7 +198,9 @@ class Mt5Client:
         volume: float,
         stop_loss: float,
         take_profit: float,
+        comment: str = "telegram-signal-bot",
     ) -> dict:
+        self._ensure_connection()
         tick = mt5.symbol_info_tick(symbol)
         if tick is None:
             raise RuntimeError(f"No live tick for '{symbol}' - is the market open?")
@@ -139,7 +218,7 @@ class Mt5Client:
             "tp": take_profit,
             "deviation": config.PRICE_DEVIATION_POINTS,
             "magic": config.MAGIC_NUMBER,
-            "comment": "telegram-signal-bot",
+            "comment": comment[:31],
             "type_time": mt5.ORDER_TIME_GTC,
             "type_filling": self._pick_filling_mode(symbol),
         }
@@ -154,44 +233,46 @@ class Mt5Client:
                 f"Order rejected: retcode={result.retcode} comment={result.comment}"
             )
 
+        matching_positions = [
+            item for item in self._bot_positions()
+            if item.symbol == symbol
+            and item.type == (
+                mt5.POSITION_TYPE_BUY if direction == "buy" else mt5.POSITION_TYPE_SELL
+            )
+        ]
+        position = next(
+            (item for item in matching_positions if comment in (item.comment or "")),
+            matching_positions[0] if len(matching_positions) == 1 else None,
+        )
         return {
             "retcode": result.retcode,
             "order": result.order,
             "deal": result.deal,
+            "position_ticket": position.ticket if position else None,
+            "position_volume": float(position.volume) if position else None,
             "volume": result.volume,
             "price": result.price,
             "comment": result.comment,
         }
 
     def has_open_positions(self, symbol: str) -> bool:
+        self._ensure_connection()
         positions = mt5.positions_get(symbol=symbol)
         if positions is None:
             code, desc = mt5.last_error()
             raise RuntimeError(f"Could not read open positions ({code}: {desc})")
         return bool(positions)
 
-    def _matching_position(self, symbol: str, direction: str):
-        positions = mt5.positions_get(symbol=symbol)
-        if positions is None:
-            code, desc = mt5.last_error()
-            raise RuntimeError(f"Could not read open positions ({code}: {desc})")
-        expected_type = mt5.POSITION_TYPE_BUY if direction == "buy" else mt5.POSITION_TYPE_SELL
-        return next(
-            (
-                position for position in positions
-                if position.magic == config.MAGIC_NUMBER
-                and position.type == expected_type
-            ),
-            None,
-        )
-
-    def _trigger_reached(self, symbol: str, direction: str, target: float) -> bool:
-        tick = mt5.symbol_info_tick(symbol)
-        if tick is None:
-            return False
-        return tick.bid >= target if direction == "buy" else tick.ask <= target
-
     def _close_partial_position(self, position, direction: str, volume: float) -> None:
+        self._ensure_connection()
+        ticket = position.ticket
+        position = self._position_by_ticket(ticket)
+        if position is None:
+            raise RuntimeError(f"Position {ticket} is no longer open.")
+        if volume <= 0 or volume > position.volume + 1e-9:
+            raise ValueError(
+                f"Invalid close volume {volume}; position {position.ticket} has {position.volume}."
+            )
         tick = mt5.symbol_info_tick(position.symbol)
         if tick is None:
             raise RuntimeError(f"No live tick for '{position.symbol}'.")
@@ -225,6 +306,11 @@ class Mt5Client:
         )
 
     def _move_position_stop(self, position, new_stop: float, direction: str) -> None:
+        self._ensure_connection()
+        ticket = position.ticket
+        position = self._position_by_ticket(ticket)
+        if position is None:
+            raise RuntimeError(f"Position {ticket} is no longer open.")
         old_stop = float(position.sl or 0)
         improves_stop = (
             new_stop > old_stop if direction == "buy"
@@ -264,6 +350,10 @@ class Mt5Client:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(_mt5_executor, self.get_balance)
 
+    async def get_account_id_async(self) -> str:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(_mt5_executor, self.get_account_id)
+
     async def get_symbol_constraints_async(self, symbol: str) -> SymbolConstraints:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(_mt5_executor, self.get_symbol_constraints, symbol)
@@ -277,12 +367,20 @@ class Mt5Client:
         return await loop.run_in_executor(_mt5_executor, self.get_today_realized_pnl)
 
     async def place_market_order_async(
-        self, symbol: str, direction: str, volume: float, stop_loss: float, take_profit: float
+        self,
+        symbol: str,
+        direction: str,
+        volume: float,
+        stop_loss: float,
+        take_profit: float,
+        comment: str = "telegram-signal-bot",
     ) -> dict:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
             _mt5_executor,
-            lambda: self.place_market_order(symbol, direction, volume, stop_loss, take_profit),
+            lambda: self.place_market_order(
+                symbol, direction, volume, stop_loss, take_profit, comment
+            ),
         )
 
     async def has_open_positions_async(self, symbol: str) -> bool:
@@ -291,92 +389,44 @@ class Mt5Client:
             _mt5_executor, self.has_open_positions, symbol
         )
 
-    async def _wait_for_target(self, plan: TradePlan, target: float) -> bool:
+    async def get_bot_positions_async(self):
         loop = asyncio.get_running_loop()
-        while True:
-            status = await loop.run_in_executor(
-                _mt5_executor,
-                lambda: (
-                    self._matching_position(plan.instrument, plan.direction),
-                    self._trigger_reached(plan.instrument, plan.direction, target),
-                ),
-            )
-            position, reached = status
-            if position is None:
-                return False
-            if reached:
-                return True
-            await asyncio.sleep(1)
+        return await loop.run_in_executor(_mt5_executor, self._bot_positions)
 
-    async def _manage_target(
-        self,
-        plan: TradePlan,
-        target: float,
-        tranche_volume: float | None,
-        new_stop: float | None,
-    ) -> bool:
-        if not await self._wait_for_target(plan, target):
-            return False
-
+    async def find_position_for_trade_async(self, trade_id: str, symbol: str):
         loop = asyncio.get_running_loop()
-        if tranche_volume is not None:
-            position = await loop.run_in_executor(
-                _mt5_executor,
-                self._matching_position,
-                plan.instrument,
-                plan.direction,
-            )
-            if position is None:
-                return False
-            await loop.run_in_executor(
-                _mt5_executor,
-                self._close_partial_position,
-                position,
-                plan.direction,
-                tranche_volume,
-            )
-
-        if new_stop is not None:
-            position = await loop.run_in_executor(
-                _mt5_executor,
-                self._matching_position,
-                plan.instrument,
-                plan.direction,
-            )
-            if position is not None:
-                await loop.run_in_executor(
-                    _mt5_executor,
-                    self._move_position_stop,
-                    position,
-                    new_stop,
-                    plan.direction,
-                )
-        return True
-
-    async def manage_trade_async(self, plan: TradePlan) -> None:
-        if len(plan.parcels) <= 1:
-            return
-
-        first_tranche = plan.parcels[0]
-        if not await self._manage_target(
-            plan,
-            first_tranche.take_profit,
-            first_tranche.volume,
-            plan.entry,
-        ):
-            return
-
-        second_tranche = next(
-            (
-                parcel for parcel in plan.parcels[1:]
-                if parcel.take_profit == plan.trail_trigger
-            ),
-            None,
+        return await loop.run_in_executor(
+            _mt5_executor, self.find_position_for_trade, trade_id, symbol
         )
-        if plan.trail_trigger is not None:
-            await self._manage_target(
-                plan,
-                plan.trail_trigger,
-                second_tranche.volume if second_tranche else None,
-                plan.trail_stop,
-            )
+
+    async def position_snapshot_async(self, ticket: int):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            _mt5_executor, self._position_snapshot, ticket
+        )
+
+    async def close_partial_position_async(
+        self, ticket: int, direction: str, volume: float
+    ) -> None:
+        loop = asyncio.get_running_loop()
+
+        def close() -> None:
+            position = self._position_by_ticket(ticket)
+            if position is None:
+                raise RuntimeError(f"Position {ticket} is no longer open.")
+            self._close_partial_position(position, direction, volume)
+
+        await loop.run_in_executor(_mt5_executor, close)
+
+    async def move_position_stop_async(
+        self, ticket: int, direction: str, stop: float
+    ) -> None:
+        loop = asyncio.get_running_loop()
+
+        def move() -> None:
+            position = self._position_by_ticket(ticket)
+            if position is None:
+                raise RuntimeError(f"Position {ticket} is no longer open.")
+            self._move_position_stop(position, stop, direction)
+
+        await loop.run_in_executor(_mt5_executor, move)

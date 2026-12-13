@@ -4,6 +4,7 @@ from risk_manager import (
     SymbolConstraints,
     evaluate_signal,
     is_price_valid,
+    volume_matches_trade_stage,
 )
 from signal_parser import Signal
 
@@ -40,6 +41,20 @@ class RiskManagerTests(unittest.TestCase):
             max_stop_distance=15.0,
         )
         self.assertIsNone(plan)
+
+    def test_persisted_stage_volume_matching(self):
+        plan = evaluate_signal(
+            sell_signal(),
+            account_balance=6000,
+            min_risk_reward=0.8,
+            risk_percent=1.0,
+            constraints=CONSTRAINTS,
+        )
+        self.assertIsNotNone(plan)
+        self.assertTrue(volume_matches_trade_stage(plan, 0.10, 0.01))
+        self.assertTrue(volume_matches_trade_stage(plan, 0.05, 0.01))
+        self.assertTrue(volume_matches_trade_stage(plan, 0.02, 0.01))
+        self.assertFalse(volume_matches_trade_stage(plan, 0.04, 0.01))
 
     def test_sell_accepts_better_entry_and_rejects_worse_entry(self):
         accepted, entry = is_price_valid(

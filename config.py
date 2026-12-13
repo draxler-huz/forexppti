@@ -54,6 +54,7 @@ RISK_PERCENT = float(_get("RISK_PERCENT", "1.0"))
 MAX_STOP_DISTANCE_POINTS = float(_get("MAX_STOP_DISTANCE_POINTS", "15.0"))
 
 LOG_FILE = _get("LOG_FILE", "bot.log")
+STATE_DB_PATH = _get("STATE_DB_PATH", "bot_state.db")
 
 # A signal older than this (from when it was posted to when the bot sees it)
 # is skipped rather than traded - guards against acting on a message replayed

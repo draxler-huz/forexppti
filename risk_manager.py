@@ -100,6 +100,17 @@ def _volume_units(volume: float, step: float, rounding: str) -> int:
     )
 
 
+def volume_matches_trade_stage(plan: TradePlan, volume: float, step: float) -> bool:
+    expected = [plan.total_volume]
+    if len(plan.parcels) >= 2:
+        expected.append(plan.total_volume - plan.parcels[0].volume)
+    if len(plan.parcels) >= 3:
+        expected.append(
+            plan.total_volume - plan.parcels[0].volume - plan.parcels[1].volume
+        )
+    return any(abs(volume - planned) <= step / 4 for planned in expected)
+
+
 def evaluate_signal(
     signal: Signal,
     account_balance: float,

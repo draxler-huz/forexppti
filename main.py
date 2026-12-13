@@ -12,13 +12,21 @@ Requires: the Exness MT5 terminal open and logged in on this same Windows PC.
 import asyncio
 import logging
 import os
+import uuid
 from collections import OrderedDict
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timezone
 
 import config
 from mt5_client import Mt5Client
-from risk_manager import evaluate_signal, is_price_valid, is_signal_fresh
+from risk_manager import (
+    evaluate_signal,
+    is_price_valid,
+    is_signal_fresh,
+    volume_matches_trade_stage,
+)
 from signal_parser import Signal, parse_signal
+import trade_db
 from telegram_listener import build_client, run_listener
 
 logging.basicConfig(
@@ -30,7 +38,8 @@ log = logging.getLogger("main")
 
 mt5_client = Mt5Client()
 _trade_lock = asyncio.Lock()
-_management_tasks = {}
+_reported_orphan_tickets = set()
+_reported_resumptions = set()
 
 # Dedup guard: remembers recently-seen Telegram message IDs so a redelivered
 # message (e.g. after a reconnect) can't trigger a second trade on the same
@@ -103,10 +112,9 @@ async def handle_message(message_id: int, sent_at: datetime, text: str):
 async def _process_signal(signal: Signal) -> None:
     try:
         if not config.DRY_RUN:
-            task = _management_tasks.get(signal.instrument)
-            if task is not None and not task.done():
+            if trade_db.has_active_trade_for_symbol(signal.instrument):
                 log.warning(
-                    "Skipping %s signal: another managed trade is active for %s",
+                    "Skipping %s signal: a persisted trade is active for %s",
                     signal.direction.upper(),
                     signal.instrument,
                 )
@@ -120,6 +128,7 @@ async def _process_signal(signal: Signal) -> None:
                 return
 
         balance = await mt5_client.get_balance_async()
+        account_id = await mt5_client.get_account_id_async()
         constraints = await mt5_client.get_symbol_constraints_async(config.MT5_SYMBOL)
         realized_pnl_today = await mt5_client.get_today_realized_pnl_async()
         tick = await mt5_client.get_tick_async(config.MT5_SYMBOL)
@@ -207,6 +216,9 @@ async def _process_signal(signal: Signal) -> None:
             )
         return
 
+    trade_id = uuid.uuid4().hex[:16]
+    comment = f"fx-{trade_id}"
+    trade_db.save_pending_trade(trade_id, plan, account_id)
     try:
         response = await mt5_client.place_market_order_async(
             symbol=plan.instrument,
@@ -214,42 +226,357 @@ async def _process_signal(signal: Signal) -> None:
             volume=plan.total_volume,
             stop_loss=plan.stop_loss,
             take_profit=plan.final_take_profit,
+            comment=comment,
         )
     except Exception:
-        log.exception("Market order placement failed for %s", plan.instrument)
+        log.exception(
+            "Order placement outcome is uncertain for %s; keeping pending state "
+            "%s for broker reconciliation",
+            plan.instrument,
+            trade_id,
+        )
         return
 
     log.info("Managed trade opened: %s", response)
-    task = asyncio.create_task(mt5_client.manage_trade_async(plan))
-    _management_tasks[plan.instrument] = task
-
-    def finish_management(completed_task):
-        if _management_tasks.get(plan.instrument) is completed_task:
-            _management_tasks.pop(plan.instrument, None)
-        if completed_task.cancelled():
+    ticket = response.get("position_ticket")
+    if ticket is not None:
+        actual_plan = replace(plan, entry=float(response.get("price", plan.entry)))
+        trade_db.bind_position(trade_id, int(ticket), actual_plan)
+        actual_volume = response.get("position_volume")
+        if (
+            actual_volume is not None
+            and abs(float(actual_volume) - plan.total_volume) > constraints.volume_step / 4
+        ):
+            trade_db.mark_trade_review(trade_id, int(ticket))
+            log.critical(
+                "Broker filled %.4f lots but the plan requested %.4f; "
+                "staged management paused for ticket %s. Broker SL/TP remain active.",
+                float(actual_volume),
+                plan.total_volume,
+                ticket,
+            )
             return
-        error = completed_task.exception()
-        if error is not None:
-            log.error(
-                "Trade management failed for %s; broker SL/TP remain active",
-                plan.instrument,
-                exc_info=(type(error), error, error.__traceback__),
+        log.info("Persisted active trade %s at broker ticket %s", trade_id, ticket)
+    else:
+        log.warning(
+            "Order %s filled but position ticket is not yet visible; "
+            "reconciliation will match broker comment %s",
+            trade_id,
+            comment,
+        )
+
+
+def _price_reached(direction: str, price: float, target: float) -> bool:
+    return price >= target if direction == "buy" else price <= target
+
+
+def _stop_at_or_better_than(direction: str, current_stop: float, target_stop: float) -> bool:
+    if current_stop <= 0:
+        return False
+    return (
+        current_stop >= target_stop - 1e-5
+        if direction == "buy"
+        else current_stop <= target_stop + 1e-5
+    )
+
+
+async def _manage_persisted_trade(state: dict, position, current_price: float) -> None:
+    trade_id = state["trade_id"]
+    plan = state["plan"]
+    stage = state["stage"]
+    position_ticket = int(position.ticket)
+    initial_volume = plan.total_volume
+    tolerance = 1e-5
+    parcels = plan.parcels
+
+    if len(parcels) < 2:
+        return
+
+    after_tp1_volume = initial_volume - parcels[0].volume
+    tp1_closed = abs(float(position.volume) - after_tp1_volume) <= tolerance
+    at_breakeven = _stop_at_or_better_than(
+        plan.direction, float(position.sl or 0), float(position.price_open)
+    )
+
+    if stage == "OPEN":
+        if not tp1_closed and not at_breakeven:
+            if not _price_reached(plan.direction, current_price, parcels[0].take_profit):
+                return
+            await mt5_client.close_partial_position_async(
+                position_ticket,
+                plan.direction,
+                parcels[0].volume,
             )
 
-    task.add_done_callback(finish_management)
+        current_position, _ = await mt5_client.position_snapshot_async(position_ticket)
+        if current_position is None:
+            trade_db.complete_trade(trade_id)
+            return
+        if not _stop_at_or_better_than(
+            plan.direction,
+            float(current_position.sl or 0),
+            float(current_position.price_open),
+        ):
+            await mt5_client.move_position_stop_async(
+                position_ticket,
+                plan.direction,
+                float(current_position.price_open),
+            )
+        trade_db.update_trade_stage(trade_id, "TP1_DONE")
+        log.info("Trade %s reconciled to TP1_DONE", trade_id)
+        return
+
+    if stage != "TP1_DONE" or plan.trail_trigger is None or plan.trail_stop is None:
+        return
+
+    second_tranche = next(
+        (parcel for parcel in parcels[1:] if parcel.take_profit == plan.trail_trigger),
+        None,
+    )
+    tp2_closed = False
+    if len(parcels) >= 3:
+        expected_after_tp2 = after_tp1_volume - parcels[1].volume
+        tp2_closed = abs(float(position.volume) - expected_after_tp2) <= tolerance
+
+    stop_already_trailed = _stop_at_or_better_than(
+        plan.direction, float(position.sl or 0), plan.trail_stop
+    )
+    tp2_reached = _price_reached(plan.direction, current_price, plan.trail_trigger)
+    if not tp2_closed and not stop_already_trailed and not tp2_reached:
+        return
+
+    if second_tranche is not None and not tp2_closed:
+        await mt5_client.close_partial_position_async(
+            position_ticket,
+            plan.direction,
+            second_tranche.volume,
+        )
+
+    current_position, _ = await mt5_client.position_snapshot_async(position_ticket)
+    if current_position is None:
+        trade_db.complete_trade(trade_id)
+        return
+    if not _stop_at_or_better_than(
+        plan.direction, float(current_position.sl or 0), plan.trail_stop
+    ):
+        await mt5_client.move_position_stop_async(
+            position_ticket,
+            plan.direction,
+            plan.trail_stop,
+        )
+    trade_db.update_trade_stage(trade_id, "TP2_DONE")
+    log.info("Trade %s reconciled to TP2_DONE", trade_id)
+
+
+async def trade_management_loop() -> None:
+    log.info("Trade manager starting broker/database reconciliation.")
+    while True:
+        try:
+            account_id = await mt5_client.get_account_id_async()
+            positions = await mt5_client.get_bot_positions_async()
+            states = trade_db.load_active_trades()
+            broker_by_ticket = {int(position.ticket): position for position in positions}
+            tracked_tickets = set()
+            constraints_by_symbol = {}
+
+            for state in states:
+                if state["account_id"] != account_id:
+                    trade_db.mark_trade_review(
+                        state["trade_id"],
+                        state["position_ticket"],
+                    )
+                    log.critical(
+                        "Trade %s belongs to MT5 account %s, but current account is %s. "
+                        "State moved to manual review; no position will be modified.",
+                        state["trade_id"],
+                        state["account_id"],
+                        account_id,
+                    )
+                    continue
+                ticket = state["position_ticket"]
+                position = broker_by_ticket.get(int(ticket)) if ticket is not None else None
+                if position is None:
+                    position = await mt5_client.find_position_for_trade_async(
+                        state["trade_id"], state["symbol"]
+                    )
+
+                if position is None:
+                    if state["status"] == "PENDING":
+                        ambiguous_positions = [
+                            item for item in positions if item.symbol == state["symbol"]
+                        ]
+                        if ambiguous_positions:
+                            suspected_ticket = (
+                                int(ambiguous_positions[0].ticket)
+                                if len(ambiguous_positions) == 1
+                                else None
+                            )
+                            trade_db.mark_trade_review(
+                                state["trade_id"],
+                                suspected_ticket,
+                            )
+                            log.critical(
+                                "Pending trade %s cannot be matched by its broker "
+                                "comment, while %d bot position(s) remain open for %s. "
+                                "State moved to manual review; no position was modified.",
+                                state["trade_id"],
+                                len(ambiguous_positions),
+                                state["symbol"],
+                            )
+                            continue
+                        updated = datetime.fromisoformat(state["updated_at"])
+                        age = datetime.now(timezone.utc) - updated.astimezone(timezone.utc)
+                        if age.total_seconds() > 300:
+                            log.error(
+                                "Pending trade %s has no matching broker position after "
+                                "5 minutes; clearing stale intent",
+                                state["trade_id"],
+                            )
+                            trade_db.complete_trade(state["trade_id"])
+                        continue
+                    ambiguous_positions = [
+                        item for item in positions if item.symbol == state["symbol"]
+                    ]
+                    if ambiguous_positions:
+                        trade_db.mark_trade_review(
+                            state["trade_id"],
+                            state["position_ticket"],
+                        )
+                        log.critical(
+                            "Could not uniquely match persisted trade %s to broker "
+                            "ticket %s, but %d bot position(s) remain open for %s. "
+                            "State moved to manual review; no position was modified.",
+                            state["trade_id"],
+                            state["position_ticket"],
+                            len(ambiguous_positions),
+                            state["symbol"],
+                        )
+                        continue
+                    log.info(
+                        "Broker position for trade %s is closed; removing persisted state",
+                        state["trade_id"],
+                    )
+                    trade_db.complete_trade(state["trade_id"])
+                    continue
+
+                tracked_tickets.add(int(position.ticket))
+                if state["position_ticket"] is None or int(state["position_ticket"]) != int(position.ticket):
+                    actual_plan = replace(
+                        state["plan"],
+                        entry=float(position.price_open),
+                    )
+                    trade_db.bind_position(
+                        state["trade_id"],
+                        int(position.ticket),
+                        actual_plan,
+                    )
+                    state["plan"] = actual_plan
+                    log.info(
+                        "Reconciled trade %s with broker ticket %s at stage %s",
+                        state["trade_id"],
+                        position.ticket,
+                        state["stage"],
+                    )
+                    constraints = constraints_by_symbol.get(state["symbol"])
+                    if constraints is None:
+                        constraints = await mt5_client.get_symbol_constraints_async(
+                            state["symbol"]
+                        )
+                        constraints_by_symbol[state["symbol"]] = constraints
+                    if (
+                        state["status"] == "PENDING"
+                        and abs(float(position.volume) - actual_plan.total_volume)
+                        > constraints.volume_step / 4
+                    ):
+                        trade_db.mark_trade_review(
+                            state["trade_id"],
+                            int(position.ticket),
+                        )
+                        log.critical(
+                            "Pending order %s has broker volume %.4f, expected %.4f. "
+                            "Its execution stage is ambiguous; staged management "
+                            "paused and broker SL/TP left active.",
+                            state["trade_id"],
+                            float(position.volume),
+                            actual_plan.total_volume,
+                        )
+                        continue
+
+                if state["stage"] == "REVIEW":
+                    continue
+
+                if state["trade_id"] not in _reported_resumptions:
+                    log.info(
+                        "Resuming broker trade %s at stage %s (ticket=%s, volume=%.2f)",
+                        state["trade_id"],
+                        state["stage"],
+                        position.ticket,
+                        position.volume,
+                    )
+                    _reported_resumptions.add(state["trade_id"])
+
+                constraints = constraints_by_symbol.get(state["symbol"])
+                if constraints is None:
+                    constraints = await mt5_client.get_symbol_constraints_async(
+                        state["symbol"]
+                    )
+                    constraints_by_symbol[state["symbol"]] = constraints
+                if not volume_matches_trade_stage(
+                    state["plan"],
+                    float(position.volume),
+                    constraints.volume_step,
+                ):
+                    trade_db.mark_trade_review(
+                        state["trade_id"],
+                        int(position.ticket),
+                    )
+                    log.critical(
+                        "Broker volume %.4f for trade %s does not match any "
+                        "saved tranche stage. Staged management paused; broker "
+                        "SL/TP remain active.",
+                        float(position.volume),
+                        state["trade_id"],
+                    )
+                    continue
+
+                current_position, price = await mt5_client.position_snapshot_async(
+                    int(position.ticket)
+                )
+                if current_position is not None and price is not None:
+                    await _manage_persisted_trade(state, current_position, price)
+
+            for position in positions:
+                if int(position.ticket) not in tracked_tickets and int(position.ticket) not in _reported_orphan_tickets:
+                    log.critical(
+                        "Unmanaged bot position ticket=%s symbol=%s comment=%r. "
+                        "Leaving broker SL/TP untouched; manual reconciliation required.",
+                        position.ticket,
+                        position.symbol,
+                        position.comment,
+                    )
+                    _reported_orphan_tickets.add(int(position.ticket))
+
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Trade reconciliation failed; retrying after reconnect delay.")
+            await asyncio.sleep(5)
+        else:
+            await asyncio.sleep(1)
 
 
 async def main():
+    trade_db.configure_database(config.STATE_DB_PATH)
+    trade_db.init_db()
     client = build_client()
+    manager_task = asyncio.create_task(trade_management_loop())
     try:
         async with client:
             await run_listener(client, handle_message)
     finally:
-        for task in list(_management_tasks.values()):
-            task.cancel()
-        if _management_tasks:
-            await asyncio.gather(*_management_tasks.values(), return_exceptions=True)
-        mt5_client.shutdown()
+        manager_task.cancel()
+        await asyncio.gather(manager_task, return_exceptions=True)
+        await mt5_client.shutdown_async()
 
 
 if __name__ == "__main__":

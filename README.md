@@ -116,6 +116,16 @@ First run will ask for the Telegram login code sent to your phone (and your
 2FA password if you have one set). After that it's saved in
 `telegram_session.session` and won't ask again.
 
+**Can't receive the SMS/app code?** (e.g. no phone handy, or Telegram's gone
+quiet after a few failed attempts) Use the QR login instead - scan it with
+Telegram on any phone already logged into the account you want the bot to
+use, and it creates the exact same session file, so `main.py` won't prompt
+you again:
+```bash
+pip install qrcode
+python generate_session.py
+```
+
 Leave it running, with the MT5 terminal also open, and it reacts to every
 new message posted in the channel.
 

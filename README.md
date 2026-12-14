@@ -163,6 +163,25 @@ Every decision — parsed, accepted, rejected, and why — is written to
 
 None of these replace actually watching `bot.log`, especially early on.
 
+### Diagnosing a rejected or unparsed signal
+
+By default (`LOG_LEVEL=INFO`), a message that fails to parse just logs
+`Message id=N did not parse as a tradeable signal, ignoring.` - deliberately
+without the raw channel text, so `bot.log` doesn't fill up with repeated
+message content. That's enough most of the time, but it gives you nothing to
+diagnose a genuine parser gap with after the fact.
+
+Set `LOG_LEVEL=DEBUG` in `.env` when you need to see more:
+
+- The exact raw text of any message that failed to parse as a signal.
+- The full step-by-step math behind a rejected signal (risk distance, lot
+  rounding, tranche allocation, R:R) - the same detail that was used earlier
+  in this project to track down a signal being rejected for a reason that
+  turned out to be completely different from what it first looked like.
+
+Switch back to `LOG_LEVEL=INFO` once you've found what you needed - DEBUG is
+noisy to leave on permanently.
+
 ## Telegram trade alerts (optional)
 
 If you don't want to stare at `bot.log` all day, the bot can message you on

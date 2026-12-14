@@ -66,6 +66,14 @@ if TRAIL_DISTANCE_POINTS <= 0:
 MIN_LOT_RISK_MULTIPLE = float(_get("MIN_LOT_RISK_MULTIPLE", "0.0"))
 
 LOG_FILE = _get("LOG_FILE", "bot.log")
+
+# "INFO" (default) keeps bot.log readable - rejections and skips show a
+# one-line reason, but not the raw channel text. Set to "DEBUG" temporarily
+# when you need to see exactly why a specific message was rejected (e.g. the
+# raw text of a message that failed to parse as a signal, or the full
+# risk/sizing trace behind a rejected signal) - it's noisier, so switch back
+# to "INFO" once you've diagnosed what you needed.
+LOG_LEVEL = _get("LOG_LEVEL", "INFO").upper()
 STATE_DB_PATH = _get("STATE_DB_PATH", "bot_state.db")
 
 # A signal older than this (from when it was posted to when the bot sees it)

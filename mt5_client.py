@@ -256,8 +256,14 @@ class Mt5Client:
         }
 
     def has_open_positions(self, symbol: str) -> bool:
+        """
+        True only if THIS BOT already has a position open on `symbol`
+        (filtered by MAGIC_NUMBER) - a manual trade you place yourself on the
+        same symbol has magic=0 and is correctly ignored here, so it can run
+        alongside the bot's own trade without blocking new signals.
+        """
         self._ensure_connection()
-        positions = mt5.positions_get(symbol=symbol)
+        positions = mt5.positions_get(symbol=symbol, magic=config.MAGIC_NUMBER)
         if positions is None:
             code, desc = mt5.last_error()
             raise RuntimeError(f"Could not read open positions ({code}: {desc})")

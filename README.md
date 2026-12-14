@@ -116,7 +116,7 @@ is discarded after five minutes. These actions run even while `PAUSE` is set.
 | `STATE_DB_PATH` | `bot_state.db` | SQLite file used for trade state. |
 | `PAUSE_FILE` | `PAUSE` | Existing file blocks new entries, not open-position management. |
 | `LOG_FILE` | `bot.log` | File receiving bot logs (console output is also enabled). |
-| `MAGIC_NUMBER` | `26121201` | Stable identifier used to find this bot's MT5 positions. |
+| `MAGIC_NUMBER` | `26121201` | Stable identifier used to find this bot's MT5 positions - a manual trade you place yourself (magic=0) is a different "ID badge" and is ignored by the bot entirely, so it never blocks a new signal and the bot never tries to manage it. |
 | `PRICE_DEVIATION_POINTS` | `50` | Maximum price deviation for market orders. |
 | `MT5_SYMBOL` | `XAUUSDm` | Exact broker symbol to trade. |
 | `SIGNAL_KEYWORD` | `XAUUSD` | Plain-text instrument label expected in channel signals. |
@@ -162,6 +162,25 @@ Every decision — parsed, accepted, rejected, and why — is written to
   as long as you haven't deposited/withdrawn funds that same day.
 
 None of these replace actually watching `bot.log`, especially early on.
+
+### Diagnosing a rejected or unparsed signal
+
+By default (`LOG_LEVEL=INFO`), a message that fails to parse just logs
+`Message id=N did not parse as a tradeable signal, ignoring.` - deliberately
+without the raw channel text, so `bot.log` doesn't fill up with repeated
+message content. That's enough most of the time, but it gives you nothing to
+diagnose a genuine parser gap with after the fact.
+
+Set `LOG_LEVEL=DEBUG` in `.env` when you need to see more:
+
+- The exact raw text of any message that failed to parse as a signal.
+- The full step-by-step math behind a rejected signal (risk distance, lot
+  rounding, tranche allocation, R:R) - the same detail that was used earlier
+  in this project to track down a signal being rejected for a reason that
+  turned out to be completely different from what it first looked like.
+
+Switch back to `LOG_LEVEL=INFO` once you've found what you needed - DEBUG is
+noisy to leave on permanently.
 
 ## Telegram trade alerts (optional)
 

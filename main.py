@@ -55,7 +55,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass  # best-effort only; fall back to default console encoding
 
 logging.basicConfig(
-    level=logging.INFO,
+    level=getattr(logging, config.LOG_LEVEL, logging.INFO),
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     handlers=[
         logging.FileHandler(config.LOG_FILE, encoding="utf-8"),
@@ -175,7 +175,14 @@ async def handle_message(
 
     signal = parse_signal(text, config.SIGNAL_KEYWORD, config.MT5_SYMBOL)
     if signal is None:
-        log.info("Message did not parse as a tradeable signal, ignoring.")
+        log.info("Message id=%s did not parse as a tradeable signal, ignoring.", message_id)
+        # The text itself isn't logged at INFO level (keeps bot.log clean and
+        # avoids repeating channel content in every run), but without it a
+        # genuine parser gap is undiagnosable after the fact - you'd only
+        # ever see "ignoring" with nothing to compare against. Enable DEBUG
+        # logging (see README) to see the exact raw text next to a rejection
+        # like this one.
+        log.debug("Message id=%s raw text that failed to parse:\n%s", message_id, text)
         return
 
     log.info(
@@ -231,9 +238,11 @@ async def _process_signal(signal: Signal, message_id: int) -> None:
                 return
             if await mt5_client.has_open_positions_async(signal.instrument):
                 log.warning(
-                    "Skipping %s signal: an existing position is open for %s",
+                    "Skipping %s signal: the bot already has a position open for %s "
+                    "(magic=%s). A manual trade on the same symbol does not block this.",
                     signal.direction.upper(),
                     signal.instrument,
+                    config.MAGIC_NUMBER,
                 )
                 return
 

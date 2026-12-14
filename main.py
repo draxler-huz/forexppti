@@ -19,7 +19,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 
 import config
-from mt5_client import Mt5Client
+from mt5_client import Mt5Client, OrderRejected
 from notifier import send_alert
 from risk_manager import (
     MAX_RISK_PERCENT,
@@ -365,6 +365,31 @@ async def _process_signal(signal: Signal, message_id: int) -> None:
     if config.DRY_RUN:
         return
 
+    # Ask the broker how much margin this position would actually require,
+    # BEFORE attempting to place it or creating any pending trade record.
+    # Without this, an undersized account only finds out via a hard
+    # "Order rejected: ... No money" failure from order_send() itself, which
+    # (a) wastes the signal entirely and (b) used to leave a dangling
+    # "PENDING" record that silently blocked new signals on this symbol for
+    # up to 5 minutes until the reconciliation loop aged it out.
+    try:
+        required_margin = await mt5_client.get_required_margin_async(
+            plan.instrument, plan.direction, plan.total_volume
+        )
+        free_margin = await mt5_client.get_free_margin_async()
+    except Exception:
+        log.exception("Could not check required margin for %s; skipping this signal", plan.instrument)
+        return
+    if required_margin > free_margin:
+        log.warning(
+            "⚠️ [REJECTED] %s - needs $%.2f margin but only $%.2f is free. "
+            "Lower RISK_PERCENT, reduce leverage expectations, or add funds.",
+            plan.instrument,
+            required_margin,
+            free_margin,
+        )
+        return
+
     trade_id = uuid.uuid4().hex[:16]
     comment = f"fx-{trade_id}"
     trade_db.save_pending_trade(trade_id, plan, account_id, message_id)
@@ -377,6 +402,18 @@ async def _process_signal(signal: Signal, message_id: int) -> None:
             take_profit=plan.final_take_profit,
             comment=comment,
         )
+    except OrderRejected:
+        # The broker gave a DEFINITIVE answer: no order, no position. Clear
+        # the pending record immediately instead of waiting up to 5 minutes
+        # for the reconciliation loop to age it out - the symbol is free for
+        # the next signal right away.
+        log.exception(
+            "Order for %s was definitively rejected by the broker; clearing pending state %s",
+            plan.instrument,
+            trade_id,
+        )
+        trade_db.complete_trade(trade_id)
+        return
     except Exception:
         log.exception(
             "Order placement outcome is uncertain for %s; keeping pending state "

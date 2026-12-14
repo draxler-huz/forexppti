@@ -160,6 +160,25 @@ Every decision — parsed, accepted, rejected, and why — is written to
   open keeps running on its own SL/TP regardless. The day-start balance is
   approximated as current balance minus today's realized P&L, which holds
   as long as you haven't deposited/withdrawn funds that same day.
+- **Margin pre-check**: before ever placing an order, the bot calls MT5's own
+  `order_calc_margin` to work out exactly how much margin the planned
+  position would require, and compares it against your account's current
+  free margin. If the position needs more than is free, the signal is
+  rejected with a clear `needs $X margin but only $Y is free` log line -
+  *before* any trade record is created and *before* `order_send` is ever
+  called. This is what catches a broker-side "No money" rejection ahead of
+  time instead of finding out only after an order attempt fails; a risk
+  calculation that looks fine on paper (R:R, lot size) can still need more
+  margin than the account actually has free, especially on a small balance.
+- **Definitive vs. ambiguous order failures**: if the broker gives a clear,
+  final answer that an order was not accepted (e.g. insufficient margin,
+  invalid stops, market closed), the bot clears its own pending trade record
+  immediately so the symbol is free for the next signal right away. If the
+  outcome is genuinely unclear instead (a dropped connection, a timeout, no
+  response from MT5), the pending record is deliberately left in place so
+  the broker-reconciliation loop can resolve it safely a few minutes later,
+  rather than risk assuming "no trade" when one may actually have gone
+  through.
 
 None of these replace actually watching `bot.log`, especially early on.
 

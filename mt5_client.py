@@ -17,6 +17,17 @@ from risk_manager import SymbolConstraints
 
 log = logging.getLogger(__name__)
 
+
+class OrderRejected(RuntimeError):
+    """
+    Raised only when the broker gave a DEFINITIVE answer that the order was
+    NOT accepted (a real retcode, not TRADE_RETCODE_DONE) - e.g. "No money"
+    (insufficient margin), invalid stops, market closed. The caller can treat
+    this as a clean, certain failure (no order, no position) rather than the
+    "we don't know what happened" case (a dropped connection, a timeout,
+    order_send() returning None) that genuinely needs broker reconciliation.
+    """
+
 # MT5's Python API is not safe to call from multiple threads at once, and
 # every call is synchronous/blocking - calling it directly from an async
 # handler would stall Telethon's event loop for however long MT5 takes to
@@ -158,6 +169,34 @@ class Mt5Client:
             volume_step=float(info.volume_step),
         )
 
+    def get_free_margin(self) -> float:
+        self._ensure_connection()
+        account = mt5.account_info()
+        if account is None:
+            raise RuntimeError("Lost connection to MT5 account.")
+        return float(account.margin_free)
+
+    def get_required_margin(self, symbol: str, direction: str, volume: float) -> float:
+        """
+        Asks the broker (via order_calc_margin) how much margin `volume` lots
+        of `symbol` would actually require right now, at the live price -
+        this is the exact number MT5 itself will check before accepting an
+        order, so checking it ourselves first lets us reject cleanly (no
+        pending trade ever created) instead of discovering "No money" only
+        after attempting a real order_send.
+        """
+        self._ensure_connection()
+        tick = mt5.symbol_info_tick(symbol)
+        if tick is None:
+            raise RuntimeError(f"No live tick for '{symbol}' - is the market open?")
+        order_type = mt5.ORDER_TYPE_BUY if direction == "buy" else mt5.ORDER_TYPE_SELL
+        price = tick.ask if direction == "buy" else tick.bid
+        margin = mt5.order_calc_margin(order_type, symbol, volume, price)
+        if margin is None:
+            code, desc = mt5.last_error()
+            raise RuntimeError(f"Could not calculate required margin ({code}: {desc})")
+        return float(margin)
+
     def get_tick(self, symbol: str):
         self._ensure_connection()
         tick = mt5.symbol_info_tick(symbol)
@@ -229,7 +268,7 @@ class Mt5Client:
             raise RuntimeError(f"order_send returned None ({code}: {desc})")
 
         if result.retcode != mt5.TRADE_RETCODE_DONE:
-            raise RuntimeError(
+            raise OrderRejected(
                 f"Order rejected: retcode={result.retcode} comment={result.comment}"
             )
 
@@ -363,6 +402,16 @@ class Mt5Client:
     async def get_symbol_constraints_async(self, symbol: str) -> SymbolConstraints:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(_mt5_executor, self.get_symbol_constraints, symbol)
+
+    async def get_free_margin_async(self) -> float:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(_mt5_executor, self.get_free_margin)
+
+    async def get_required_margin_async(self, symbol: str, direction: str, volume: float) -> float:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            _mt5_executor, self.get_required_margin, symbol, direction, volume
+        )
 
     async def get_tick_async(self, symbol: str):
         loop = asyncio.get_running_loop()

@@ -116,7 +116,7 @@ is discarded after five minutes. These actions run even while `PAUSE` is set.
 | `STATE_DB_PATH` | `bot_state.db` | SQLite file used for trade state. |
 | `PAUSE_FILE` | `PAUSE` | Existing file blocks new entries, not open-position management. |
 | `LOG_FILE` | `bot.log` | File receiving bot logs (console output is also enabled). |
-| `MAGIC_NUMBER` | `26121201` | Stable identifier used to find this bot's MT5 positions. |
+| `MAGIC_NUMBER` | `26121201` | Stable identifier used to find this bot's MT5 positions - a manual trade you place yourself (magic=0) is a different "ID badge" and is ignored by the bot entirely, so it never blocks a new signal and the bot never tries to manage it. |
 | `PRICE_DEVIATION_POINTS` | `50` | Maximum price deviation for market orders. |
 | `MT5_SYMBOL` | `XAUUSDm` | Exact broker symbol to trade. |
 | `SIGNAL_KEYWORD` | `XAUUSD` | Plain-text instrument label expected in channel signals. |

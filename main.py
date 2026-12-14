@@ -231,9 +231,11 @@ async def _process_signal(signal: Signal, message_id: int) -> None:
                 return
             if await mt5_client.has_open_positions_async(signal.instrument):
                 log.warning(
-                    "Skipping %s signal: an existing position is open for %s",
+                    "Skipping %s signal: the bot already has a position open for %s "
+                    "(magic=%s). A manual trade on the same symbol does not block this.",
                     signal.direction.upper(),
                     signal.instrument,
+                    config.MAGIC_NUMBER,
                 )
                 return
 
